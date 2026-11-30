@@ -36,6 +36,7 @@
 - 从当前 React fiber 获取列表 props，经 `on_selection_change` 批量提交匹配文件；逐行 click 可能让后续节点因重绘而脱离文档。
 - 新版虚拟列表仅挂载视口附近的行；RPC 优先读取当前 React `selected_files`（空数组也为权威），仅缺失选区字段时回退 DOM，禁止拿 `files` 冒充已选。
 - 筛选取消选中、全选状态及计数必须使用完整 React 列表/选区，不依赖不匹配行已挂载；行全部卸载时可从 `.file-list-wrap` 读取 fiber。覆盖 310 项仅挂载 17 行、屏外部分选中及空选区回归。
+- DOM 节点上的 `__reactFiber$` 可能是双缓冲旧副本，其 return 链还会混接当前 HostRoot；读取列表 props 须从 `HostRoot.current` 向下确认当前副本，不能只比对根节点。
 - `one15SelectedFiles` 必须再次按当前关键词检查文件名，不依赖 CSS 隐藏标记或防抖完成时间。输入框的目录标记用于避免路由切换沿用旧关键词。
 - 覆盖重绘、两个全选入口、控件替换、立即 RPC 收集及真实 `runFreshSend` 的任务内容。实页检查不得顺带创建下载任务。
 

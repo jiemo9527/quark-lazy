@@ -216,6 +216,39 @@ test('115 虚拟行全部卸载时仍能读取选区，空的真实选区不能�
   } finally { stale.dom.window.close(); }
 });
 
+test('115 DOM 挂旧 fiber 且 return 链混入旧列表时，RPC 与筛选全选仍读取当前树选区', async () => {
+  const h = harness();
+  try {
+    h.props.on_selection_change(h.files);
+    // React 双缓冲：DOM 指向旧副本，旧列表 return 却连到当前 HostRoot，单看根节点无法识别过期。
+    const fiberRoot = {};
+    const rootCur = { tag: 3, stateNode: fiberRoot };
+    const rootOld = { tag: 3, stateNode: fiberRoot, alternate: rootCur };
+    rootCur.alternate = rootOld; fiberRoot.current = rootCur;
+    const stale = { ...h.props, selected_files: [] };
+    const listCur = { memoizedProps: h.props, return: rootCur };
+    const listOld = { memoizedProps: stale, return: rootCur, alternate: listCur };
+    listCur.alternate = listOld; rootCur.child = listCur;
+    const wrapCur = { memoizedProps: {}, return: listCur }, wrapOld = { memoizedProps: {}, return: listOld, alternate: wrapCur };
+    wrapCur.alternate = wrapOld; listCur.child = wrapCur;
+    let prevCur = null;
+    h.document.querySelectorAll('.file-list-wrap input').forEach((cb, i) => {
+      const file = h.files[i];
+      const rowCur = { memoizedProps: { file }, return: wrapCur }, rowOld = { memoizedProps: { file }, return: wrapOld, alternate: rowCur };
+      rowCur.alternate = rowOld;
+      const cbCur = { memoizedProps: {}, return: rowCur }, cbOld = { memoizedProps: {}, return: rowOld, alternate: cbCur };
+      cbCur.alternate = cbOld; rowCur.child = cbCur;
+      if (prevCur) prevCur.sibling = rowCur; else wrapCur.child = rowCur;
+      prevCur = rowCur;
+      cb.__reactFiber$test = cbOld;
+    });
+    h.document.querySelector('.file-list-wrap').__reactFiber$test = wrapOld;
+    assert.deepEqual(Array.from(await h.context.collect(), (x) => x.name), ['Keep.MKV', 'Other.mkv']);
+    await h.filter('keep');
+    assert.deepEqual(h.selected.map((x) => x.n), ['Keep.MKV'], '筛选须基于当前选区移除不匹配项');
+  } finally { h.dom.window.close(); }
+});
+
 for (const enabled of [true, false]) {
   test(`115 虚拟列表只挂载17行，全选310项仍完整交给真实发送流程（筛选开关${enabled}）`, async () => {
     const files = Array.from({ length: 310 }, (_, i) => ({ fid: String(i + 1), pc: `virtual-${i}`, n: `Episode-${i}.mkv` }));

@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.34
+// @version      1.35
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
@@ -6339,12 +6339,33 @@
     return name ? { n: name.getAttribute('title') || name.textContent || '' } : null;
   }
 
+  // DOM 上的 __reactFiber 只在挂载时写入，之后可能是双缓冲中的旧副本，且其 return 链会混接当前树；
+  // 只能从 HostRoot.current 向下查找，确认 fiber 与其 alternate 哪一份属于当前树。
+  function get115CurrentFiber(fiber) {
+    if (!fiber?.alternate) return fiber;
+    let top = fiber;
+    for (let i = 0; top.return && i < 1000; i++) top = top.return;
+    const current = top.stateNode?.current;
+    if (!current) return fiber;
+    const stack = [current];
+    for (let n = 0; stack.length && n < 100000; n++) {
+      const node = stack.pop();
+      if (node === fiber || node === fiber.alternate) return node;
+      if (node.sibling) stack.push(node.sibling);
+      if (node.child) stack.push(node.child);
+    }
+    return fiber;
+  }
+
   function get115FileListProps(doc = document) {
     const node = doc.querySelector('.file-list-wrap .checkbox-area input[type="checkbox"]') || doc.querySelector('.file-list-wrap');
     if (!node) return null;
     for (let fiber = get115FileFiber(node), i = 0; fiber && i < 60; i++, fiber = fiber.return) {
       const props = fiber.memoizedProps;
-      if (Array.isArray(props?.files) && typeof props.on_selection_change === 'function') return props;
+      if (Array.isArray(props?.files) && typeof props.on_selection_change === 'function') {
+        const live = get115CurrentFiber(fiber)?.memoizedProps;
+        return Array.isArray(live?.files) && typeof live.on_selection_change === 'function' ? live : props;
+      }
     }
     return null;
   }
