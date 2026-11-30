@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.35
+// @version      1.36
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
@@ -4066,7 +4066,10 @@
         const list = core?.__vue__?.selectedList;
         return Array.isArray(list) ? list.filter((x) => x && !x.isdir && x.fs_id) : [];
       }
-      async function baiduOauthToken() {
+      // 开放平台 access_token 有效期 30 天；过期/失效时 filemetas 不报 111，而是 -6 "Invalid Bduss" 或 9019。
+      const BAIDU_AUTH_ERRNOS = new Set([-6, 110, 111, 9019, 20016, 20017]);
+      let baiduTokenRefresh = null;
+      async function baiduOauthToken({ interactive = true } = {}) {
         const raw = GM_getValue('baidu_access_token', '');
         if (typeof raw === 'string' && raw) return raw;
         const endpoint = 'https://openapi.baidu.com/oauth/2.0/authorize?response_type=token&scope=basic,netdisk&client_id=omiOnr2tYnN9vSyDErcVFWpPU2mZA7YO&redirect_uri=oob&confirm_login=0';
@@ -4075,16 +4078,51 @@
           onload: resolve, onerror: () => reject(new Error('百度授权状态查询失败')),
           ontimeout: () => reject(new Error('百度授权状态查询超时'))
         }));
-        const locationText = `${result.finalUrl || ''}\\n${result.responseHeaders || ''}`;
-        const match = /access_token=([^&#\\s]+)/.exec(locationText);
+        const locationText = `${result.finalUrl || ''}\n${result.responseHeaders || ''}`;
+        const match = /access_token=([^&#\s]+)/.exec(locationText);
         if (match) {
           const token = decodeURIComponent(match[1]);
           GM_setValue('baidu_access_token', token);
           return token;
         }
+        if (!interactive) throw new Error('百度授权已失效且自动续期失败，请再次点击 RPC发送 重新授权');
         // Never submit the OAuth consent form without the user's explicit action.
         getPageWindow().open(endpoint, '_blank', 'noopener,noreferrer');
         throw new Error('请在新标签页明确授权百度网盘，授权后再次点击 RPC发送');
+      }
+      // 只清除仍是失效值的授权（避免覆盖并发续期得到的新值），并发失败共享同一次静默续期。
+      function refreshBaiduToken(stale) {
+        if (GM_getValue('baidu_access_token', '') === stale) GM_setValue('baidu_access_token', '');
+        if (!baiduTokenRefresh) {
+          baiduTokenRefresh = baiduOauthToken({ interactive: false }).finally(() => { baiduTokenRefresh = null; });
+        }
+        return baiduTokenRefresh;
+      }
+      async function baiduGetLinks(idents) {
+        const token = GM_getValue('baidu_access_token', '');
+        if (!token) throw new Error('百度未授权，请先点 RPC发送 完成授权');
+        const results = await Promise.allSettled(idents.map((x) => baiduGetDownloadUrl(x, token)));
+        const stale = results.map((r, i) => (r.status === 'rejected' && r.reason?.baiduAuth ? i : -1)).filter((i) => i >= 0);
+        if (stale.length) {
+          // 只续期并重试一次：新授权仍被拒说明不是过期问题（如需官方安全验证），不再循环。
+          let fresh = '';
+          let refreshError = null;
+          try { fresh = await refreshBaiduToken(token); } catch (error) { refreshError = error; }
+          const retried = fresh && fresh !== token
+            ? await Promise.allSettled(stale.map((i) => baiduGetDownloadUrl(idents[i], fresh)))
+            : stale.map(() => ({ status: 'rejected', reason: refreshError || new Error('百度授权续期未得到新授权，请再次点击 RPC发送 重新授权') }));
+          stale.forEach((i, k) => {
+            const r = retried[k];
+            if (r.status === 'rejected' && r.reason?.baiduAuth) {
+              const errno = r.reason.baiduErrno;
+              r.reason = new Error(errno === 9019
+                ? '百度需要安全验证（9019）：已重新获取授权仍被拒，请在百度网盘网页完成官方验证后重试'
+                : `百度授权已续期但接口仍拒绝（${errno}：${r.reason.message}），请重新登录百度网盘后重试`);
+            }
+            results[i] = r;
+          });
+        }
+        return results.map((r) => (r.status === 'fulfilled' ? { link: r.value } : { error: r.reason?.message || String(r.reason) }));
       }
       async function baiduGetDownloadUrl(file, token) {
         const url = new URL('https://pan.baidu.com/rest/2.0/xpan/multimedia?method=filemetas&dlink=1');
@@ -4097,9 +4135,11 @@
             try {
               const data = JSON.parse(response.responseText);
               const entry = data.list?.find((x) => x.fs_id == file.fs_id);
-              if (data.errno === 9019) {
-                GM_setValue('baidu_access_token', '');
-                reject(new Error('百度需要安全验证（9019）：旧授权已清除，请在百度授权页重新授权并重试；若仍报错请完成官方验证'));
+              if (BAIDU_AUTH_ERRNOS.has(Number(data.errno))) {
+                const error = new Error(data.errmsg || data.show_msg || '授权失效');
+                error.baiduAuth = true;
+                error.baiduErrno = Number(data.errno);
+                reject(error);
                 return;
               }
               if (data.errno !== 0 || !/^https?:\/\//.test(entry?.dlink || '')) {
@@ -5139,11 +5179,7 @@
           prepare: () => baiduOauthToken(),
           nameOf: (f) => f.server_filename,
           ident: (f) => ({ fs_id: f.fs_id, server_filename: f.server_filename }),
-          getLinks(idents) {
-            const token = GM_getValue('baidu_access_token', '');
-            if (!token) throw new Error('百度未授权，请先点 RPC发送 完成授权');
-            return settleLinks(idents.map((x) => baiduGetDownloadUrl(x, token)));
-          },
+          getLinks: (idents) => baiduGetLinks(idents),
           options: (ident) => ({ out: safeSegment(ident.server_filename), 'user-agent': 'pan.baidu.com' })
         },
         'drive.uc.cn': {
