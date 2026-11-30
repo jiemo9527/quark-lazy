@@ -4193,6 +4193,9 @@
             try {
               const data = JSON.parse(response.responseText);
               if (data.code !== 0 || !Array.isArray(data.data)) {
+                // 游客取链服务端已限制为单张图片/小文件，换接口或请求头无效，只能登录后取链。
+                if (data.code === 31001) { reject(new Error('UC 需要登录：游客仅能获取单张图片，请先登录 UC 网盘后重试（31001）')); return; }
+                if (data.code === 23018) { reject(new Error('UC 需要登录：文件超出游客取链大小限制（23018）')); return; }
                 reject(new Error(`UC 接口 ${data.code || response.status}：${data.message || '未获得下载地址'}`)); return;
               }
               const map = new Map(data.data.filter((x) => x.fid && /^https?:\/\//.test(x.download_url || '')).map((x) => [x.fid, x.download_url]));
