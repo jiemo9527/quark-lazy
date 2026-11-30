@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.36
+// @version      1.37
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
@@ -4194,7 +4194,11 @@
               const data = JSON.parse(response.responseText);
               if (data.code !== 0 || !Array.isArray(data.data)) {
                 // 游客取链服务端已限制为单张图片/小文件，换接口或请求头无效，只能登录后取链。
-                if (data.code === 31001) { reject(new Error('UC 需要登录：游客仅能获取单张图片，请先登录 UC 网盘后重试（31001）')); return; }
+                if (data.code === 31001) {
+                  const error = new Error('UC 需要登录：游客仅能获取单张图片，请先登录 UC 网盘后重试（31001）');
+                  error.ucLoginRequired = true;
+                  reject(error); return;
+                }
                 if (data.code === 23018) { reject(new Error('UC 需要登录：文件超出游客取链大小限制（23018）')); return; }
                 reject(new Error(`UC 接口 ${data.code || response.status}：${data.message || '未获得下载地址'}`)); return;
               }
@@ -5200,7 +5204,13 @@
             try { return new URL(entry.pageUrl).pathname === location.pathname; } catch (error) { return false; }
           },
           async getLinks(idents) {
-            const map = await ucGetDownloadUrls(idents);
+            let map;
+            try {
+              map = await ucGetDownloadUrls(idents);
+            } catch (error) {
+              if (error && error.ucLoginRequired) showUcLoginPrompt();
+              throw error;
+            }
             const out = [];
             for (const x of idents) {
               const link = map.get(x.fid);
@@ -5437,7 +5447,7 @@
         let sections = null;
         const siteFeatures = {
           '115.com': [['115ShareSharerFilter', '分享来源红/橙名单过滤'], ['115AutoRedirect', '115 自动跳转新版'], ['115DeleteFirst', '115 删除按钮提前'], ['115HdhiveTransfer', '115 影巢一键转存'], ['115HideOperations', '115 隐藏指定操作按钮'], ['115FileFilter', '115 文件列表关键词过滤（全选/RPC 仅包含匹配项）'], ['115SelectAll', '115 页面加载后自动全选当前页'], ['115TraverseFolders', '115 勾选文件夹时递归发送其中的文件（RPC）'], ['115NativeF5', '115 F5 整页刷新（替代 115 自带的列表刷新）']],
-          'drive.uc.cn': [['ucShareSharerFilter', '分享来源红/橙名单过滤'], ['ucSelectAll', 'UC 页面加载后自动全选当前页']],
+          'drive.uc.cn': [['ucShareSharerFilter', '分享来源红/橙名单过滤'], ['ucLoginPopup', 'UC 分享页未登录时小窗打开官方登录，登录后自动刷新'], ['ucSelectAll', 'UC 页面加载后自动全选当前页']],
           'pan.baidu.com': [['baiduShareSharerFilter', '分享来源红/橙名单过滤'], ['baiduSelectAll', '百度页面加载后自动全选当前页']],
           'yun.139.com': [['mcloudShareSharerFilter', '分享来源红/橙名单过滤'], ['mcloudSelectAll', '139 页面加载后自动全选当前页']],
           'cloud.189.cn': [['tcloudShareSharerFilter', '分享来源红/橙名单过滤'], ['tcloudSelectAll', '天翼页面加载后自动全选当前页']],
@@ -7441,6 +7451,106 @@
     if (/(^|\.)115cdn\.com$/.test(SITE_HOST)) showHdhiveReturnButton({ cid, sameWindow: true, persistent: true });
   }
 
+  // ===== UC 分享页登录：游客无法取链，未登录时小窗打开官方登录页，登录成功后刷新分享页 =====
+  // 官方以非 httpOnly 的 __kp Cookie 判定已登录；小窗与本页同域，登录成功后本页即可读到。
+  const UC_LOGIN_DISMISS_KEY = 'qk_uc_login_popup_dismissed';
+  const ucLoginState = { popup: null, timer: 0 };
+  function isUcSharePage() {
+    return SITE_HOST === 'drive.uc.cn' && /^\/(?:s|share)\//.test(location.pathname);
+  }
+  function ucIsLoggedIn() {
+    return /(?:^|;\s*)__kp=[^;]+/.test(document.cookie);
+  }
+  function ucLoginPopupUrl() {
+    const chkey = (/(?:^|;\s*)__chkey=([^;]*)/.exec(document.cookie) || [])[1];
+    return `${location.origin}/${chkey ? `?chkey=${chkey}` : ''}#/user/login`;
+  }
+  function watchUcLoginPopup(popup) {
+    clearInterval(ucLoginState.timer);
+    ucLoginState.popup = popup;
+    let centered = false;
+    ucLoginState.timer = setInterval(() => {
+      if (!centered && !popup.closed) {
+        // 官方登录页固定约 1260px 宽，登录框在右侧；小窗同域，可把登录框滚入可视区。
+        try {
+          const modal = popup.document.querySelector('.login-component-modal');
+          if (modal) { modal.scrollIntoView({ block: 'center', inline: 'center' }); centered = true; }
+        } catch (error) { centered = true; }
+      }
+      if (ucIsLoggedIn()) {
+        clearInterval(ucLoginState.timer);
+        ucLoginState.popup = null;
+        try { popup.close(); } catch (error) { /* 忽略 */ }
+        location.reload();
+      } else if (popup.closed) {
+        // 用户未登录就关闭小窗：本标签页不再自动弹出，保留手动登录入口。
+        clearInterval(ucLoginState.timer);
+        ucLoginState.popup = null;
+        try { sessionStorage.setItem(UC_LOGIN_DISMISS_KEY, '1'); } catch (error) { /* 忽略 */ }
+        showUcLoginPrompt();
+      }
+    }, 800);
+  }
+  function openUcLoginPopup() {
+    const current = ucLoginState.popup;
+    if (current && !current.closed) {
+      try { current.focus(); } catch (error) { /* 忽略 */ }
+      return true;
+    }
+    const width = 520, height = 720;
+    const left = Math.max(0, Math.round((screen.availLeft || 0) + (screen.availWidth - width) / 2));
+    const top = Math.max(0, Math.round((screen.availTop || 0) + (screen.availHeight - height) / 2));
+    let popup = null;
+    try {
+      popup = window.open(ucLoginPopupUrl(), 'qk-uc-login', `popup=yes,width=${width},height=${height},left=${left},top=${top}`);
+    } catch (error) { popup = null; }
+    if (!popup) return false;
+    watchUcLoginPopup(popup);
+    return true;
+  }
+  function showUcLoginPrompt(message) {
+    if (!isUcSharePage() || !document.body) return;
+    document.getElementById('qk-uc-login-prompt')?.remove();
+    const loggedIn = ucIsLoggedIn();
+    const box = document.createElement('div');
+    box.id = 'qk-uc-login-prompt';
+    box.style.cssText = 'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:999999;display:flex;align-items:center;gap:10px;'
+      + 'padding:10px 14px;border-radius:10px;background:#fff;color:#262626;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.2);border:1px solid #ffccc7';
+    const text = document.createElement('span');
+    text.textContent = message || (loggedIn ? 'UC 登录状态可能已失效，刷新页面后重试'
+      : 'UC 未登录：游客无法获取下载地址，登录后本页自动刷新');
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.textContent = loggedIn ? '刷新页面' : '小窗登录';
+    go.style.cssText = 'border:0;border-radius:6px;padding:5px 12px;background:#cf1322;color:#fff;font-weight:600;cursor:pointer';
+    go.addEventListener('click', () => {
+      if (ucIsLoggedIn()) { location.reload(); return; }
+      if (openUcLoginPopup()) text.textContent = '请在登录小窗中完成 UC 登录，成功后本页自动刷新';
+      else notifyToast('浏览器拦截了登录小窗，请允许 drive.uc.cn 弹出窗口后重试', 'warning', 6000);
+    });
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = '×';
+    close.title = '关闭';
+    close.style.cssText = 'border:0;background:transparent;color:#8c8c8c;font-size:16px;cursor:pointer;padding:0 2px';
+    close.addEventListener('click', () => box.remove());
+    box.append(text, go, close);
+    document.body.appendChild(box);
+  }
+  // 进入分享页即检查；无用户手势时浏览器可能拦截自动弹窗，此时退回提示条按钮。
+  function installUcLoginPopup() {
+    if (!isUcSharePage() || !featureEnabled('ucLoginPopup') || ucIsLoggedIn()) return;
+    const run = () => {
+      if (ucIsLoggedIn()) return;
+      let dismissed = false;
+      try { dismissed = sessionStorage.getItem(UC_LOGIN_DISMISS_KEY) === '1'; } catch (error) { /* 忽略 */ }
+      if (!dismissed && openUcLoginPopup()) showUcLoginPrompt('请在登录小窗中完成 UC 登录，成功后本页自动刷新');
+      else showUcLoginPrompt();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, { once: true });
+    else run();
+  }
+
   // UC 分享详情接口返回分享者信息时，沿用相同的站点名单匹配。
   function installUcShareSourceFilter() {
     if (SITE_HOST !== 'drive.uc.cn' || !/^\/(s|share)\//.test(location.pathname)) return;
@@ -7485,6 +7595,7 @@
   installBaiduShareSaveLogger();
   installBaiduShareSourceFilter();
   installUcShareSourceFilter();
+  installUcLoginPopup();
   installGenericShareSaveLogger();
   if (relay115ShareForHdhive()) return;
   if (['115.com', '115cdn.com', 'anxia.com'].some((domain) => SITE_HOST === domain || SITE_HOST.endsWith('.' + domain)) && /^\/s\//.test(location.pathname)) {

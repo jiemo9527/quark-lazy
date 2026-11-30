@@ -72,6 +72,8 @@
 ## UC 取链
 
 - 游客（未登录）调用 `pc-api.uc.cn` 下载接口返回 31001 `pc web guest only allows single image`，已实测 PC/网页 UA、带/不带 Cookie、`fr=h5`、drive 主机均被拒；这是服务端权益限制，不靠换接口/请求头规避，只给出明确的登录提示。23018 同样提示登录。
+- 分享页未登录（无非 httpOnly 的 `__kp` Cookie）时，默认用 `window.open` 小窗（520×720）打开官方 `/?chkey=…#/user/login`；官方页固定约 1260px 宽，登录框在右侧，需同域把 `.login-component-modal` 滚入视区。每 800ms 检查本页 `__kp`；登录成功后关闭小窗并 `location.reload()` 分享页，不跳离。开关 `qk_feature_options.ucLoginPopup`，默认开启，入口为「UC专属」。
+- 自动弹窗无用户手势可能被浏览器拦截，此时退回提示条「小窗登录」按钮；点击仍被拦截给出允许弹窗的提示。未登录就关闭小窗后停止轮询，并以 sessionStorage 标记本标签不再自动弹出，只保留按钮。取链 31001 时同样显示提示条；已有 `__kp` 仍被拒时按钮只刷新。不复刻官方悬浮登录（依赖内部 postMessage/doAuth），不用 `#/list/all` 或整页跳转。
 
 ## 百度取链授权
 
