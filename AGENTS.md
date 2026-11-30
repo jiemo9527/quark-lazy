@@ -84,4 +84,5 @@
 - 测试真实settings checkbox、嵌入及独立日志视图、重绘后的选区、重试原ID、精确删除范围、旧success抑制/路由变更。版本断言允许后续版本，不锁死某旧值。
 - Bash命令序列化测试只证明shell quoting，不等于已验证本机Motrix解析器或真实RPC投递。
 - 123 首页 `.home-operator` 是固定 40px 单行工具栏，RPC 按钮组挂在其后的 `.qk-rpc-123-row` 独立行，不插入 `.home-operator-button-group`；分享页仍用原挂载点。
+- UC 分享页 `.file-info-wrap` 是「文件信息 | 下载/保存」单行，RPC 按钮组挂在其后 `.qk-rpc-uc-row` 独立行，不插入 `.file-info-share-buttom`；官方 `.share-info` 固定 `height:116px`，需 `:has(> .qk-rpc-uc-row)` 放开为 auto，否则遮住「全部文件」栏。列表页仍用 `.btn-operate`。
 - 项目规则优先更新本文件，不在本机skill重复存完整业务规则；保留核心摘要，详细实现按需读代码/仓库文档，目标≤20k字符。

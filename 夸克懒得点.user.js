@@ -2993,6 +2993,12 @@
         .qk-rpc-123-row #${CONTAINER_ID} .qk-rpc-server { width:auto !important; max-width:180px; }
         .qk-rpc-123-row #${CONTAINER_ID} .qk-rpc-path { width:auto !important; max-width:360px; }
         .homeClass > .qk-rpc-123-row + .home-nav { margin-top:12px; }
+        .qk-rpc-uc-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding:10px 0 12px; border-top:1px solid #f0f0f0; min-height:32px; box-sizing:border-box; }
+        /* 官方 .share-info 固定 height:116px，追加一行后需放开高度，否则会盖住下方「全部文件」栏。 */
+        .share-detail-content .share-info:has(> .qk-rpc-uc-row) { height:auto !important; }
+        .qk-rpc-uc-row #${CONTAINER_ID} { margin:0; flex-wrap:wrap; }
+        .qk-rpc-uc-row #${CONTAINER_ID} .qk-rpc-server { width:auto !important; max-width:180px; }
+        .qk-rpc-uc-row #${CONTAINER_ID} .qk-rpc-path { width:auto !important; max-width:360px; }
         /* 宿主工具栏较窄时（如百度）不压缩按钮，改为在容器内换行，避免文字被挤成多行、溢出截断。 */
         #${CONTAINER_ID} { flex-wrap:wrap; max-width:100%; min-width:0; box-sizing:border-box; }
         #${CONTAINER_ID} > * { flex:0 0 auto; white-space:nowrap; }
@@ -6154,6 +6160,22 @@
           syncUIState();
           return;
         }
+        if (ON_UC) {
+          // 分享页头部是「文件信息 | 下载/保存」单行 flex，按钮组塞进去会换成两行并挤压文件信息；改为下方独立一行。
+          const info = document.querySelector('.share-info > .file-info-wrap');
+          if (info) {
+            let row = info.parentElement.querySelector(':scope > .qk-rpc-uc-row');
+            if (!row) {
+              row = document.querySelector('.qk-rpc-uc-row') || document.createElement('div');
+              row.className = 'qk-rpc-uc-row';
+            }
+            if (row.previousElementSibling !== info) info.insertAdjacentElement('afterend', row);
+            if (container.parentElement !== row) row.appendChild(container);
+            syncUIState();
+            updateQuarkSelectionCount();
+            return;
+          }
+        }
         if (ON_123PAN) {
           // 首页工具栏是固定 40px 的单行 flex，塞入按钮组会被挤成多行并盖住面包屑；改为工具栏下方独立一行。
           const operator = document.querySelector('.homeClass > .home-operator');
@@ -6172,7 +6194,7 @@
         let targetParent = null;
         let insertBeforeNode = null;
         if (ON_UC) {
-          targetParent = document.querySelector('.btn-operate .btn-main, .file-info-share-buttom, .btn-operate');
+          targetParent = document.querySelector('.btn-operate .btn-main, .btn-operate');
         } else if (ON_TCLOUD) {
             targetParent = document.querySelector('[class*="FileHead_file-head-left"]');
           } else if (ON_XUNLEI) {
