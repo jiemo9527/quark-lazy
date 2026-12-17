@@ -15,7 +15,7 @@ function mountUc(html) {
   const container = document.createElement('div');
   container.id = 'qk-rpc-container';
   let synced = 0, counted = 0;
-  const context = vm.createContext({ document, container, ON_UC: true, ON_123PAN: false,
+  const context = vm.createContext({ document, container, ON_UC: true,
     syncUIState: () => synced++, updateQuarkSelectionCount: () => counted++ });
   const mounted = vm.runInContext(`(() => { ${source.slice(a, b)} return false; })`, context);
   return { dom, document, container, mount: () => mounted(), get synced() { return synced; }, get counted() { return counted; } };

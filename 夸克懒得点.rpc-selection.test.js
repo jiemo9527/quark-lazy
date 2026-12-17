@@ -46,22 +46,20 @@ function makeSettings() {
 }
 
 const SITES = ['pan.quark.cn', 'drive.uc.cn', 'cloud.189.cn', 'pan.xunlei.com', 'yun.139.com',
-  'yun.123pan.cn', '115.com', 'pan.baidu.com', 'www.guangyapan.com'];
+  '115.com', 'pan.baidu.com', 'www.guangyapan.com'];
 
-function syncHarness(stored) {
-  const context = vm.createContext({
-    WEBDAV_CONF_KEY: 'webdav_config', STORAGE_KEY: 'blocked_users_v2', WARNING_KEY: 'warning_users_v2',
-    LOG_KEY: 'auto_save_logs', SYNC_AUDIT_KEY: 'sync_audit_logs', AUTO_SAVE_ENABLED_KEY: 'auto_save_enabled',
-    FEATURE_OPTIONS_KEY: 'qk_feature_options', RPC_FAILURE_KEY: 'rpc_failure_records_v1',
-    GM_getValue: (key, fallback) => Object.hasOwn(stored, key) ? structuredClone(stored[key]) : fallback,
-    GM_setValue: (key, value) => { stored[key] = structuredClone(value); },
-    RpcHelper: { reloadSettings() {} }
-  });
-  vm.runInContext(block('  const SITE_LABELS =', '  function siteLabel(') +
-    block('  const SYNC_EXCLUDED_KEYS =', '  const WebDAV =') +
-    '\nglobalThis.sync = {' + block('    applyRemoteSettings: function', '    applyCloudData: function') + '};', context);
-  return { collect: () => JSON.parse(vm.runInContext('JSON.stringify(collectSyncValues())', context)),
-    restore: (data) => context.sync.applyRemoteSettings(data) };
+// 各站选择是本机专用设置：新设备本机没有时从云端取回，已有时不被其它设备改动。
+async function syncTransfer(stored, options) {
+  const { makeServer, makeDevice } = require('./test-helpers/webdav-sync-harness.js');
+  const siteLabels = Object.fromEntries(SITES.map((site) => [site, site]));
+  const server = makeServer();
+  const source = makeDevice(server, stored, { siteLabels, ...options });
+  assert.equal((await source.sync()).ok, true);
+  const target = makeDevice(server, {}, { siteLabels });
+  assert.equal((await target.sync()).ok, true);
+  delete target.store.webdav_config;
+  delete target.store.qk_sync_state_v1;
+  return target.store;
 }
 
 test('各网盘分别记住 RPC 服务器及路径，刷新和其它网盘切换均不串用', () => {
@@ -86,26 +84,24 @@ test('各网盘分别记住 RPC 服务器及路径，刷新和其它网盘切换
   } finally { pages.forEach((h) => h.dom.window.close()); }
 });
 
-test('各站选择随完整快照备份恢复，缺少 GM_listValues 时仍完整收集', () => {
+test('各站选择随 WebDAV 同步到新设备，缺少 GM_listValues 时仍完整收集', async () => {
   const stored = {}, pages = [];
   try {
     for (const site of SITES) {
       const h = harness(site, stored); pages.push(h);
       h.chooseServer(1); h.choosePath('/downloads/b2');
     }
-    const values = syncHarness(stored).collect();
-    const restored = {};
-    syncHarness(restored).restore({ values });
-    for (const site of SITES) {
-      const h = harness(site, restored); pages.push(h);
-      assert.deepEqual(h.active(), { rpcId: 'b', dir: '/downloads/b2' }, `${site} 恢复自己的选择`);
+    for (const options of [{}, { noListValues: true }]) {
+      const restored = await syncTransfer(stored, options);
+      for (const site of SITES) {
+        const h = harness(site, restored); pages.push(h);
+        assert.deepEqual(h.active(), { rpcId: 'b', dir: '/downloads/b2' }, `${site} 恢复自己的选择`);
+      }
     }
   } finally { pages.forEach((h) => h.dom.window.close()); }
 });
 
-for (const [main, mirror] of [['pan.baidu.com', 'yun.baidu.com'],
-  ['yun.123pan.cn', 'www.123pan.com'], ['yun.123pan.cn', 'www.123684.com'],
-  ['yun.123pan.cn', 'www.123865.com'], ['yun.123pan.cn', 'www.123912.com'], ['yun.123pan.cn', 'www.123952.com']]) {
+for (const [main, mirror] of [['pan.baidu.com', 'yun.baidu.com']]) {
   test(`${mirror} 与同网盘主站共用选择`, () => {
     const stored = {}, a = harness(main, stored);
     let b;

@@ -317,29 +317,34 @@ test('续期被清除时不恢复旧授权，失效刷新令牌只尝试一次',
   } finally { bad.dom.window.close(); }
 });
 
-test('客户端完整凭据支持 WebDAV 备份恢复、无 GM_listValues 回退及清除同步', () => {
-  const stored = { guangya_client_auth_v1: { access_token: 'access-fixture', refresh_token: 'refresh-fixture', device_id: 'device-fixture', expires_at: 1234 }, safe_setting: true };
-  const constants = { WEBDAV_CONF_KEY: 'webdav_config', STORAGE_KEY: 'blocked_users_v2', WARNING_KEY: 'warning_users_v2',
-    LOG_KEY: 'auto_save_logs', SYNC_AUDIT_KEY: 'sync_audit_logs', AUTO_SAVE_ENABLED_KEY: 'auto_save_enabled',
-    FEATURE_OPTIONS_KEY: 'qk_feature_options', RPC_FAILURE_KEY: 'rpc_failure_records_v1', SITE_LABELS: {},
-    GM_listValues: () => Object.keys(stored),
-    GM_getValue: (key, fallback) => Object.hasOwn(stored, key) ? stored[key] : fallback,
-    GM_setValue: (key, value) => { stored[key] = value; }, RpcHelper: { reloadSettings() {} } };
-  const context = vm.createContext(constants);
-  vm.runInContext(block('  const SYNC_EXCLUDED_KEYS =', '  const WebDAV =') +
-    '\nglobalThis.collect = collectSyncValues; globalThis.sync = {' +
-    block('    applyRemoteSettings: function', '    applyCloudData: function') + '};', context);
-  const snapshot = context.collect();
-  assert.equal(JSON.stringify(snapshot.guangya_client_auth_v1), JSON.stringify(stored.guangya_client_auth_v1));
-  assert.equal(snapshot.safe_setting, true);
-  delete context.GM_listValues;
-  assert.equal(JSON.stringify(context.collect().guangya_client_auth_v1), JSON.stringify(stored.guangya_client_auth_v1));
-  context.sync.applyRemoteSettings({ values: { guangya_client_auth_v1: { access_token: 'remote-fixture', refresh_token: 'remote-refresh-fixture' }, safe_setting: false } });
-  assert.equal(stored.guangya_client_auth_v1.access_token, 'remote-fixture');
-  assert.equal(stored.guangya_client_auth_v1.refresh_token, 'remote-refresh-fixture');
-  assert.equal(stored.safe_setting, false);
-  context.sync.applyRemoteSettings({ values: { guangya_client_auth_v1: null } });
-  assert.equal(stored.guangya_client_auth_v1, null);
-  assert.equal(context.collect().guangya_client_auth_v1, null);
+test('客户端完整凭据支持 WebDAV 多设备同步、无 GM_listValues 回退及清除同步', async () => {
+  const { makeServer, makeDevice } = require('./test-helpers/webdav-sync-harness.js');
+  const auth = { access_token: 'access-fixture', refresh_token: 'refresh-fixture', device_id: 'device-fixture', expires_at: 1234 };
+  const server = makeServer();
+  const a = makeDevice(server, { guangya_client_auth_v1: auth, safe_setting: true }).at(1);
+  assert.equal(JSON.stringify(a.collect().guangya_client_auth_v1), JSON.stringify(auth));
+  assert.equal(a.collect().safe_setting, true);
+  const noList = makeDevice(server, { guangya_client_auth_v1: auth }, { noListValues: true });
+  assert.equal(JSON.stringify(noList.collect().guangya_client_auth_v1), JSON.stringify(auth), '无 GM_listValues 仍收集已知键');
+  assert.equal((await a.sync()).ok, true);
+
+  const b = makeDevice(server).at(2);
+  assert.equal((await b.sync()).ok, true);
+  assert.equal(b.store.guangya_client_auth_v1.access_token, 'access-fixture');
+  assert.equal(b.store.guangya_client_auth_v1.refresh_token, 'refresh-fixture');
+  assert.equal(b.store.safe_setting, true);
+
+  a.at(10).change('guangya_client_auth_v1', { access_token: 'remote-fixture', refresh_token: 'remote-refresh-fixture' });
+  a.change('safe_setting', false);
+  await a.sync();
+  await b.sync();
+  assert.equal(b.store.guangya_client_auth_v1.access_token, 'remote-fixture');
+  assert.equal(b.store.safe_setting, false);
+
+  a.at(20).change('guangya_client_auth_v1', null);
+  await a.sync();
+  await b.sync();
+  assert.equal(b.store.guangya_client_auth_v1, null, '清除标记同步到其它设备');
+  assert.equal(b.collect().guangya_client_auth_v1, null);
 });
 

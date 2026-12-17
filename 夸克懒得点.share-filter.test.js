@@ -34,15 +34,19 @@ function harness(site, enabled = true) {
   return { filter: context.filter, saved, rendered };
 }
 
-test('115/百度/天翼/139/迅雷/123/UC each have a dedicated share-filter switch', () => {
+test('115/百度/天翼/139/迅雷/UC each have a dedicated share-filter switch', () => {
   for (const [site, key] of Object.entries({
     '115.com': '115ShareSharerFilter', 'drive.uc.cn': 'ucShareSharerFilter',
     'pan.baidu.com': 'baiduShareSharerFilter', 'yun.139.com': 'mcloudShareSharerFilter',
-    'cloud.189.cn': 'tcloudShareSharerFilter', 'pan.xunlei.com': 'xunleiShareSharerFilter',
-    'yun.123pan.cn': '123panShareSharerFilter'
+    'cloud.189.cn': 'tcloudShareSharerFilter', 'pan.xunlei.com': 'xunleiShareSharerFilter'
   })) {
     assert.ok(source.includes(`'${site}': [['${key}', '分享来源红/橙名单过滤']`));
   }
+});
+
+test('123 云盘支持已完全移除', () => {
+  assert.doesNotMatch(source, /123pan|123684|123865|123912|123952|ON_123PAN|pan123|qk-rpc-123-row|file\/copy\/save/);
+  assert.doesNotMatch(source, /@description[^\n]*\b123\//);
 });
 
 test('filter uses the saved site exact sharer name and stable hash', () => {

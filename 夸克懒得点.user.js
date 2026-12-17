@@ -1,11 +1,11 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.37
+// @version      1.40
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
-// @description  115/123/139/天翼/夸克/UC/迅雷/光鸭 RPC下载与复制Bash命令；分享来源红橙名单、日志回溯、WebDAV同步
+// @description  115/139/天翼/夸克/UC/迅雷/光鸭 RPC下载与复制Bash命令；分享来源红橙名单、日志回溯、WebDAV同步
 // @author       JIEMO
 // @match        *://pan.quark.cn/*
 // @match        *://www.xn--wcv59z.com/*
@@ -13,7 +13,6 @@
 // @match        *://cloud.189.cn/*
 // @match        *://pan.xunlei.com/*
 // @match        *://yun.139.com/*
-// @match        *://yun.123pan.cn/*
 // @match        *://115.com/*
 // @match        *://re0.me/*
 // @match        *://*.re0.me/*
@@ -23,12 +22,6 @@
 // @match        *://*.115cdn.com/s/*
 // @match        *://115.com/s/*
 // @match        *://anxia.com/s/*
-// @match        *://*.123pan.cn/*
-// @match        *://*.123pan.com/*
-// @match        *://*.123684.com/*
-// @match        *://*.123865.com/*
-// @match        *://*.123912.com/*
-// @match        *://*.123952.com/*
 // @match        *://www.guangyapan.com/*
 // @icon         https://pan.quark.cn/favicon.ico
 // @license      GPL-3.0 License
@@ -36,6 +29,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_listValues
+// @grant        GM_deleteValue
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -48,8 +42,6 @@
 // @connect      189.cn
 // @connect      xunlei.com
 // @connect      139.com
-// @connect      123pan.cn
-// @connect      123pan.com
 // @connect      115.com
 // @connect      115cdn.com
 // @connect      baidu.com
@@ -65,7 +57,6 @@
   function canonicalHost(host) {
     const h = String(host || '').toLowerCase();
     if (h === 'yun.baidu.com') return 'pan.baidu.com';
-    if (/(^|\.)(123pan\.(cn|com)|123684\.com|123865\.com|123912\.com|123952\.com)$/.test(h)) return 'yun.123pan.cn';
     return h;
   }
   const SITE_HOST = canonicalHost(location.hostname);
@@ -194,7 +185,7 @@
   }
   const SITE_LABELS = {
     'pan.quark.cn': '夸克', 'drive.uc.cn': 'UC', '115.com': '115', 'pan.baidu.com': '百度', 'yun.139.com': '139',
-    'cloud.189.cn': '天翼', 'pan.xunlei.com': '迅雷', 'yun.123pan.cn': '123', 'www.guangyapan.com': '光鸭', 're0.me': 'RE0 影巢'
+    'cloud.189.cn': '天翼', 'pan.xunlei.com': '迅雷', 'www.guangyapan.com': '光鸭', 're0.me': 'RE0 影巢'
   };
   function siteLabel(host) {
     return SITE_LABELS[host] || host || '未知';
@@ -961,8 +952,11 @@
     return window.location.href.startsWith('https://pan.quark.cn/list');
   }
 
-  // WebDAV 完整快照包含登录授权，只有 WebDAV 连接账号不参与备份。
-  const SYNC_EXCLUDED_KEYS = new Set([WEBDAV_CONF_KEY]);
+  // WebDAV 完整快照包含登录授权；WebDAV 连接账号和本机的同步状态不参与同步。
+  // qk_sync_restore_backup_v1 是开发版手动覆盖前留下的本机备份，已不再使用，仍排除并在启动时清掉。
+  const SYNC_EXCLUDED_KEYS = new Set([WEBDAV_CONF_KEY, 'qk_sync_state_v1', 'qk_sync_restore_backup_v1']);
+  const SYNC_LEGACY_BACKUP_KEY = 'qk_sync_restore_backup_v1';
+  const SYNC_STATE_KEY = 'qk_sync_state_v1';
   const SYNC_KNOWN_KEYS = [STORAGE_KEY, WARNING_KEY, LOG_KEY, SYNC_AUDIT_KEY, AUTO_SAVE_ENABLED_KEY, FEATURE_OPTIONS_KEY,
     RPC_FAILURE_KEY, 'rpc_helper_settings_v3', 'rpc_active_v1', ...Object.keys(SITE_LABELS).map((host) => `rpc_active_v1:${host}`),
     'quark_load_all_enabled_v1', 'quark_social_token', 'baidu_access_token', 'guangya_client_auth_v1', 'qk115_hdhive_jobs_v1'];
@@ -981,130 +975,76 @@
     const values = cloudData && cloudData.values;
     return values && typeof values === 'object' && !Array.isArray(values) ? values : {};
   }
-  function mergeById(local, remote, max) {
-    const list = Array.isArray(local) ? local.slice() : [];
-    const ids = new Set(list.map((x) => x && x.id));
-    (Array.isArray(remote) ? remote : []).forEach((x) => { if (x && x.id && !ids.has(x.id)) { ids.add(x.id); list.push(x); } });
-    list.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
-    return list.slice(0, max);
-  }
 
   const WebDAV = {
     getConfig: () => GM_getValue(WEBDAV_CONF_KEY, { url: '', user: '', pass: '' }),
     setConfig: (conf) => GM_setValue(WEBDAV_CONF_KEY, conf),
+    fileUrl: function (conf) {
+      const url = String((conf && conf.url) || '');
+      return url.endsWith('/') ? url + CLOUD_FILE_NAME : url + '/' + CLOUD_FILE_NAME;
+    },
 
-    pull: function (callback, options) {
+    // 读写云端文件，结果统一为 { ok, status, reason, text, etag }；etag 只保留强版本号。
+    request: function (method, options) {
       const conf = this.getConfig();
-      const timeoutMs = (options && options.timeoutMs) || 8000;
-      const applyMode = (options && options.applyMode) || 'merge';
-      if (!conf.url) {
-        if (callback) callback({ ok: false, reason: 'no-config', status: 0 });
-        return;
-      }
-
-      const fileUrl = conf.url.endsWith('/') ? conf.url + CLOUD_FILE_NAME : conf.url + '/' + CLOUD_FILE_NAME;
-      let finished = false;
-
-      const finish = (result) => {
-        if (finished) return;
-        finished = true;
-        if (callback) callback(result || { ok: false, reason: 'unknown', status: 0 });
-      };
-
-      console.log('[夸克懒得点] 正在从云端拉取数据...');
-
-      GM_xmlhttpRequest({
-        method: 'GET',
-        url: fileUrl,
-        user: conf.user,
-        password: conf.pass,
-        timeout: timeoutMs,
-        headers: { 'Cache-Control': 'no-cache' },
-        onload: function (response) {
-          if (response.status >= 200 && response.status < 300) {
-            try {
-              const cloudData = JSON.parse(response.responseText || '{}');
-              WebDAV.applyCloudData(cloudData, applyMode);
-              console.log('[夸克懒得点] ✅ 云端同步成功');
-              finish({ ok: true, reason: 'ok', status: response.status });
-              return;
-            } catch (error) {
-              console.error('[夸克懒得点] 解析云端数据失败', error);
-              finish({ ok: false, reason: 'parse-error', status: response.status });
-              return;
-            }
-          } else if (response.status === 404) {
-            console.log('[夸克懒得点] 云端文件不存在，将在下次保存时创建');
-            finish({ ok: true, reason: 'not-found', status: response.status });
-            return;
-          } else {
-            console.warn(`[夸克懒得点] 拉取失败: ${response.status}`);
-            finish({ ok: false, reason: 'http-error', status: response.status });
-            return;
-          }
-        },
-        onerror: function (error) {
-          console.error('[夸克懒得点] 网络请求错误 (Pull)', error);
-          finish({ ok: false, reason: 'network-error', status: 0 });
-        },
-        ontimeout: function () {
-          console.warn('[夸克懒得点] Pull 超时，继续本地流程');
-          finish({ ok: false, reason: 'timeout', status: 0 });
-        }
+      const opts = options || {};
+      return new Promise((resolve) => {
+        if (!conf.url) { resolve({ ok: false, status: 0, reason: 'no-config', text: '', etag: '' }); return; }
+        let finished = false;
+        const finish = (result) => { if (!finished) { finished = true; resolve(result); } };
+        GM_xmlhttpRequest({
+          method,
+          url: this.fileUrl(conf),
+          user: conf.user,
+          password: conf.pass,
+          timeout: opts.timeoutMs || 10000,
+          headers: opts.headers || {},
+          ...(opts.data !== undefined ? { data: opts.data } : {}),
+          onload: (response) => {
+            const match = /^\s*etag\s*:\s*(.+?)\s*$/im.exec(String(response.responseHeaders || ''));
+            const etag = match && !/^W\//i.test(match[1]) ? match[1] : '';
+            const ok = response.status >= 200 && response.status < 300;
+            finish({ ok, status: response.status, reason: ok ? 'ok' : 'http-error', text: String(response.responseText || ''), etag });
+          },
+          onerror: () => finish({ ok: false, status: 0, reason: 'network-error', text: '', etag: '' }),
+          ontimeout: () => finish({ ok: false, status: 0, reason: 'timeout', text: '', etag: '' })
+        });
       });
     },
 
-    push: function (callback) {
-      const conf = this.getConfig();
-      if (!conf.url) { if (callback) callback({ ok: false, reason: 'no-config' }); return; }
-      let finished = false;
-      const finish = (result) => { if (finished) return; finished = true; if (callback) callback(result); };
-
-      // 备份范围：除 WebDAV 账号本身外的全部脚本数据（values 为完整快照；下面的字段保留给旧版本读取）。
-      const data = {
-        schema: 3,
-        values: collectSyncValues(),
-        blocked: getBlockedList(),
-        warning: getWarningList(),
-        logs: getLogs(),
-        rpcSettings: GM_getValue('rpc_helper_settings_v3', null),
-        rpcActive: GM_getValue('rpc_active_v1', null),
-        options: {
-          autoSave: isAutoSaveEnabled(),
-          features: GM_getValue(FEATURE_OPTIONS_KEY, {})
-        },
-        syncAudits: getSyncAudits(),
-        updated: Date.now()
-      };
-
-      const fileUrl = conf.url.endsWith('/') ? conf.url + CLOUD_FILE_NAME : conf.url + '/' + CLOUD_FILE_NAME;
-
-      GM_xmlhttpRequest({
-        method: 'PUT',
-        url: fileUrl,
-        user: conf.user,
-        password: conf.pass,
-        timeout: 10000,
-        data: JSON.stringify(data),
-        headers: { 'Content-Type': 'application/json;charset=UTF-8' },
-        onload: function (response) {
-          if (response.status >= 200 && response.status < 300) {
-            console.log('[夸克懒得点] ✅ 上传成功');
-            finish({ ok: true, status: response.status });
-          } else {
-            console.error(`[夸克懒得点] ❌ 上传失败: ${response.status}`);
-            finish({ ok: false, reason: 'http-error', status: response.status });
+    // 读取云端文件；文件不存在时 ok 为 true、cloudData 为 null。
+    fetchCloud: async function (timeoutMs) {
+      const res = await this.request('GET', { timeoutMs, headers: { 'Cache-Control': 'no-cache' } });
+      if (res.status === 404) return { ...res, ok: true, reason: 'not-found', cloudData: null };
+      if (!res.ok) return { ...res, cloudData: null };
+      try {
+        const cloudData = JSON.parse(res.text);
+        // 没有任何可同步字段不等于用户清空了名单。兼容旧格式和明确保存的空列表。
+        if (!Object.keys(CloudSync.remoteValues(cloudData)).length) {
+          if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).some(key => key !== 'values')) {
+            return { ...res, ok: false, reason: 'unknown-format', cloudData: null };
           }
-        },
-        onerror: function (error) {
-          console.error('[夸克懒得点] ❌ 上传请求失败', error);
-          finish({ ok: false, reason: 'network-error' });
-        },
-        ontimeout: function () {
-          console.warn('[夸克懒得点] ❌ 上传超时');
-          finish({ ok: false, reason: 'timeout' });
+          return { ...res, ok: false, reason: 'parse-error', cloudData: null };
         }
-      });
+        return { ...res, cloudData };
+      } catch (error) {
+        console.error('[夸克懒得点] 解析云端数据失败', error);
+        return { ...res, ok: false, reason: 'parse-error', cloudData: null };
+      }
+    },
+
+    // 拉取云端并合并进本机。和上传排在同一个队列里，读到的云端一定不早于本机刚上传的版本，
+    // 不会出现慢返回的旧数据把本机已上传的改动改回去；本机有云端没有的改动时顺带上传。
+    pull: function (callback) {
+      console.log('[夸克懒得点] 正在从云端拉取数据...');
+      CloudSync.runSync(null, callback);
+    },
+
+    // 本机数据有改动时调用：先记下改了哪些设置，几秒内的多次改动合成一次「拉取、合并、上传」。
+    push: function (callback) {
+      CloudSync.noteLocalChange();
+      if (callback) CloudSync.runSync(callback);
+      else CloudSync.schedule();
     },
 
     normalizeUserItem: function (u) {
@@ -1132,148 +1072,471 @@
         const key = `${getEntrySite(l)}::${getLogKind(l)}::${l.url}::${l.time || ''}::${l.title || ''}`;
         if (seen.has(key)) return;
         seen.add(key);
-        out.push({ ...l, site: getEntrySite(l), kind: getLogKind(l) });
+        const site = getEntrySite(l);
+        const kind = getLogKind(l);
+        out.push(l.site === site && l.kind === kind ? l : { ...l, site, kind });
       });
-      out.sort((a, b) => new Date(b.time) - new Date(a.time));
+      // 时间为定宽的 YYYY-MM-DD HH:mm:ss，按字符串比较即可排序，避免不同浏览器解析非 ISO 日期的差异。
+      out.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
       if (out.length > MAX_LOGS) return out.slice(0, MAX_LOGS);
       return out;
     },
 
-    mergeUserList: function (localList, cloudList) {
-      const list = Array.isArray(localList) ? localList.slice() : [];
-      const keys = new Set(list.map((u) => this.userKey(u || {})));
-      if (Array.isArray(cloudList)) {
-        cloudList.forEach((u) => {
-          const normalized = this.normalizeUserItem(u);
-          if (!normalized) return;
-          const key = this.userKey(normalized);
-          if (!keys.has(key)) {
-            list.push(normalized);
-            keys.add(key);
-          }
+  };
+
+  // ===== WebDAV 逐项合并 =====
+  // 本机记住「上次和云端一致时」每一项的指纹（base）。合并时对比本机、云端和 base 三方：
+  // 只有一边改了（包括删除）就采用那一边；两边都改了，名单和日志保留本机的，开关和设置取最后修改的那一边。
+  // 第一次同步还没有 base：名单和日志按并集合并，两边都有的设置以云端为准。
+  const SYNC_LIST_KEYS = [STORAGE_KEY, WARNING_KEY, LOG_KEY, RPC_FAILURE_KEY, SYNC_AUDIT_KEY];
+  // 云端文件保留的版本链长度：本机上传后，只要其它设备上传不超过这么多次，就能判断本机那次上传是否被覆盖。
+  const SYNC_MAX_REVS = 100;
+  const SYNC_MAP_KEYS = [FEATURE_OPTIONS_KEY];
+  // 只跟本机有关的数据：本机没有时才采用云端值，其它设备的改动和删除不影响本机。
+  function isSyncLocalOnlyKey(key) {
+    const name = String(key);
+    return name === 'rpc_active_v1' || name.startsWith('rpc_active_v1:') || name === 'quark_load_all_enabled_v1' || name === 'qk115_hdhive_jobs_v1';
+  }
+  // 一次合并里同一个对象/条目 ID 会被反复比较（三方合并、差异判断、写回），用缓存避免重复计算指纹；
+  // 缓存只在 withSyncHashCache 期间有效，结束即丢弃，不会因之后改动对象而用到旧指纹。
+  let syncTextCache = null;
+  let syncHashCache = null;
+  function withSyncHashCache(fn) {
+    if (syncTextCache) return fn();
+    syncTextCache = new WeakMap();
+    syncHashCache = { objects: new WeakMap(), strings: new Map() };
+    try { return fn(); } finally { syncTextCache = null; syncHashCache = null; }
+  }
+  function syncStableText(value) {
+    if (value === undefined) return 'undefined';
+    if (value === null || typeof value !== 'object') return String(JSON.stringify(value));
+    if (syncTextCache && syncTextCache.has(value)) return syncTextCache.get(value);
+    // 基本类型的子项直接序列化，不再递归调用，合并几千条日志时能省下大量函数调用。
+    const part = (item) => (item === null || typeof item !== 'object' ? String(JSON.stringify(item)) : syncStableText(item));
+    let text;
+    if (Array.isArray(value)) {
+      text = `[${value.map((item) => (item === undefined ? 'null' : part(item))).join(',')}]`;
+    } else {
+      const keys = Object.keys(value).sort();
+      const out = [];
+      for (const k of keys) { if (value[k] !== undefined) out.push(`${JSON.stringify(k)}:${part(value[k])}`); }
+      text = `{${out.join(',')}}`;
+    }
+    if (syncTextCache) syncTextCache.set(value, text);
+    return text;
+  }
+  function syncHash(value) {
+    const cache = syncHashCache && (value && typeof value === 'object' ? syncHashCache.objects : typeof value === 'string' ? syncHashCache.strings : null);
+    if (cache && cache.has(value)) return cache.get(value);
+    const hash = syncHashText(syncStableText(value));
+    if (cache) cache.set(value, hash);
+    return hash;
+  }
+  // 循环里不要每次查全局 Math：用户脚本沙箱经代理查全局名，几十万字符的日志会因此慢几十倍。
+  const syncImul = Math.imul;
+  function syncHashText(text) {
+    const imul = syncImul;
+    let a = 0x811c9dc5;
+    let b = 5381;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      a = imul(a ^ code, 16777619) >>> 0;
+      b = (imul(b, 33) + code) >>> 0;
+    }
+    return `${a.toString(36)}.${b.toString(36)}.${text.length.toString(36)}`;
+  }
+  function syncDeleteValue(key) {
+    if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
+    else GM_setValue(key, null);
+  }
+  // 名单、日志等列表里每一条的身份。
+  function syncListEntry(key, item) {
+    if (!item || typeof item !== 'object') return null;
+    if (key === STORAGE_KEY || key === WARNING_KEY) {
+      const user = WebDAV.normalizeUserItem(item);
+      return user ? [WebDAV.userKey(user), user] : null;
+    }
+    if (key === LOG_KEY) {
+      if (!item.url) return null;
+      const site = getEntrySite(item);
+      const kind = getLogKind(item);
+      // 已带 site/kind 的条目直接复用原对象，便于指纹缓存命中。
+      return [`${site}::${kind}::${item.url}::${item.time || ''}::${item.title || ''}`,
+        item.site === site && item.kind === kind ? item : { ...item, site, kind }];
+    }
+    if (key === RPC_FAILURE_KEY) return item.id ? [String(item.id), item] : null;
+    if (key === SYNC_AUDIT_KEY) return [`${item.time}|${item.mode}|${item.status}`, item];
+    return null;
+  }
+  function syncEntries(key, value) {
+    const map = new Map();
+    if (SYNC_MAP_KEYS.includes(key)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        Object.keys(value).forEach((sub) => { if (value[sub] !== undefined) map.set(sub, value[sub]); });
+      }
+      return map;
+    }
+    (Array.isArray(value) ? value : []).forEach((item) => {
+      const entry = syncListEntry(key, item);
+      if (entry && !map.has(entry[0])) map.set(entry[0], entry[1]);
+    });
+    return map;
+  }
+  function syncFromEntries(key, map) {
+    if (SYNC_MAP_KEYS.includes(key)) {
+      const out = {};
+      map.forEach((value, sub) => { out[sub] = value; });
+      return out;
+    }
+    const list = [...map.values()];
+    if (key === LOG_KEY) return WebDAV.normalizeLogs(list);
+    if (key === RPC_FAILURE_KEY || key === SYNC_AUDIT_KEY) {
+      list.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+      return list.slice(0, key === RPC_FAILURE_KEY ? MAX_RPC_FAILURES : MAX_SYNC_AUDITS);
+    }
+    return list;
+  }
+  // 快照指纹：列表和功能开关按条记录，其余每个键一个指纹。
+  function syncFingerprint(values) {
+    const out = {};
+    Object.keys(values).forEach((key) => {
+      if (SYNC_LIST_KEYS.includes(key) || SYNC_MAP_KEYS.includes(key)) {
+        const items = {};
+        syncEntries(key, values[key]).forEach((value, id) => { items[syncHash(id)] = syncHash(value); });
+        out[key] = items;
+      } else {
+        out[key] = syncHash(values[key]);
+      }
+    });
+    return out;
+  }
+  // 设置的修改时间按「键」或「功能开关键#子项」记录，列表不需要时间。
+  function syncTimeHashes(values) {
+    const out = {};
+    Object.keys(values).forEach((key) => {
+      if (SYNC_LIST_KEYS.includes(key)) return;
+      if (SYNC_MAP_KEYS.includes(key)) syncEntries(key, values[key]).forEach((value, sub) => { out[`${key}#${sub}`] = syncHash(value); });
+      else out[key] = syncHash(values[key]);
+    });
+    return out;
+  }
+  // 两份快照是否有需要同步的差别（只跟本机有关的键不算）。
+  function syncDiffers(a, b) {
+    const digest = (values) => {
+      const picked = {};
+      Object.keys(values || {}).forEach((key) => {
+        if (!isSyncLocalOnlyKey(key) && !SYNC_EXCLUDED_KEYS.has(key)) picked[key] = values[key];
+      });
+      return syncHash(syncFingerprint(picked));
+    };
+    return digest(a) !== digest(b);
+  }
+  // 三方合并一组条目：baseOf(id) 返回上次一致时这一条的指纹，没有记录时为 undefined。
+  function mergeSyncEntries(local, remote, baseOf, resolve) {
+    const out = new Map();
+    new Set([...local.keys(), ...remote.keys()]).forEach((id) => {
+      const l = local.get(id);
+      const r = remote.get(id);
+      const hl = l === undefined ? undefined : syncHash(l);
+      const hr = r === undefined ? undefined : syncHash(r);
+      const hb = baseOf ? baseOf(id) : undefined;
+      let value;
+      if (hl === hr) value = l;
+      else if (hb !== undefined && hl === hb) value = r;
+      else if (hb !== undefined && hr === hb) value = l;
+      else if (hb === undefined && l === undefined) value = r;
+      else if (hb === undefined && r === undefined) value = l;
+      else value = resolve(id, l, r);
+      if (value !== undefined) out.set(id, value);
+    });
+    return out;
+  }
+  // firstSync：本机第一次和这份云端文件同步（没有 base）。两边都有、值不同的设置以云端为准——
+  // 新设备打开页面时已写入默认设置（如默认 RPC 服务器），不能拿它覆盖其它设备的真实配置；只有云端没有的项由本机补上。
+  function mergeSyncSnapshots(local, remote, base, localTimes, remoteTimes, firstSync) {
+    const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+    const values = {};
+    const times = { ...(remoteTimes || {}) };
+    Object.keys(localTimes || {}).forEach((key) => {
+      times[key] = Math.max(Number(times[key]) || 0, Number(localTimes[key]) || 0);
+    });
+    const timeOf = (map, name) => Number(map && map[name]) || 0;
+    // 两边都改过同一项时，取修改时间较新的一边；时间相同或没有时间时保留本机的。首次同步时以云端为准。
+    const byTime = (prefix) => (id, l, r) => {
+      const name = prefix ? `${prefix}#${id}` : id;
+      if (firstSync && l !== undefined && r !== undefined) {
+        if (timeOf(remoteTimes, name)) times[name] = timeOf(remoteTimes, name);
+        else delete times[name];
+        return r;
+      }
+      return timeOf(remoteTimes, name) > timeOf(localTimes, name) ? r : l;
+    };
+    // 仅双方都改了同一条时才裁决；本机的 undefined 表示删除，不是缺少数据。
+    const keepLocal = (id, l) => l;
+    [...SYNC_LIST_KEYS, ...SYNC_MAP_KEYS].forEach((key) => {
+      if (!has(local, key) && !has(remote, key)) return;
+      const items = base && base[key] && typeof base[key] === 'object' ? base[key] : null;
+      const merged = mergeSyncEntries(syncEntries(key, local[key]), syncEntries(key, remote[key]),
+        items ? (id) => items[syncHash(id)] : null, SYNC_MAP_KEYS.includes(key) ? byTime(key) : keepLocal);
+      values[key] = syncFromEntries(key, merged);
+    });
+    const isScalar = (key) => !SYNC_LIST_KEYS.includes(key) && !SYNC_MAP_KEYS.includes(key) && !SYNC_EXCLUDED_KEYS.has(key);
+    const scalarLocal = new Map();
+    const scalarRemote = new Map();
+    Object.keys(local).forEach((key) => { if (isScalar(key) && !isSyncLocalOnlyKey(key)) scalarLocal.set(key, local[key]); });
+    Object.keys(remote).forEach((key) => { if (isScalar(key) && !isSyncLocalOnlyKey(key)) scalarRemote.set(key, remote[key]); });
+    mergeSyncEntries(scalarLocal, scalarRemote, base ? (key) => (typeof base[key] === 'string' ? base[key] : undefined) : null, byTime(''))
+      .forEach((value, key) => { values[key] = value; });
+    [...Object.keys(remote), ...Object.keys(local)].forEach((key) => {
+      if (isScalar(key) && isSyncLocalOnlyKey(key)) values[key] = has(local, key) ? local[key] : remote[key];
+    });
+    return { values, times };
+  }
+
+  const CloudSync = {
+    timer: 0,
+    queued: false,
+    waiters: [],
+    mergedWaiters: [],
+    chain: Promise.resolve(),
+
+    loadState: function () {
+      const raw = GM_getValue(SYNC_STATE_KEY, null);
+      const state = raw && typeof raw === 'object' ? { ...raw } : {};
+      if (!state.device) state.device = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      if (!state.times || typeof state.times !== 'object') state.times = {};
+      if (!state.base || typeof state.base !== 'object') state.base = null;
+      if (!state.seen || typeof state.seen !== 'object') state.seen = null;
+      return state;
+    },
+    saveState: function (state) { GM_setValue(SYNC_STATE_KEY, state); },
+    currentUrl: function () { return WebDAV.fileUrl(WebDAV.getConfig()); },
+    // 记下本机自上次检查以来改了哪些设置（包括删除）和修改时间。第一次运行只记录现状，不算改动。
+    stamp: function (state, values) {
+      const current = syncTimeHashes(values);
+      if (state.seen) {
+        const now = Date.now();
+        new Set([...Object.keys(current), ...Object.keys(state.seen)]).forEach((key) => {
+          if (current[key] !== state.seen[key]) state.times[key] = now;
         });
       }
-      return list;
+      state.seen = current;
     },
-
-    replaceUserList: function (cloudList) {
-      if (!Array.isArray(cloudList)) return [];
-      const list = [];
-      const keys = new Set();
-      cloudList.forEach((u) => {
-        const normalized = this.normalizeUserItem(u);
-        if (!normalized) return;
-        const key = this.userKey(normalized);
-        if (keys.has(key)) return;
-        keys.add(key);
-        list.push(normalized);
-      });
-      return list;
+    noteLocalChange: function () {
+      const state = this.loadState();
+      this.stamp(state, collectSyncValues());
+      state.dirty = true;
+      this.saveState(state);
     },
-
-    mergeRpcSettings: function (local, remote) {
-      if (!remote || !Array.isArray(remote.rpcConfigs) || !Array.isArray(remote.downloadPaths)) return local;
-      if (!local || !Array.isArray(local.rpcConfigs) || !Array.isArray(local.downloadPaths)) return remote;
-      const merged = JSON.parse(JSON.stringify(local));
-      const pathIds = new Map(merged.downloadPaths.map((p) => [p.path, p.id]));
-      const remotePathIds = new Map();
-      remote.downloadPaths.forEach((p) => {
-        if (!p || !p.path) return;
-        if (!pathIds.has(p.path)) {
-          const id = `sync-path-${Math.random().toString(36).slice(2)}`;
-          merged.downloadPaths.push({ id, path: p.path });
-          pathIds.set(p.path, id);
-        }
-        remotePathIds.set(p.id, pathIds.get(p.path));
-      });
-      const usedIds = new Set(merged.rpcConfigs.map((r) => r.id));
-      remote.rpcConfigs.forEach((rpc) => {
-        if (!rpc || !rpc.domain || !rpc.port) return;
-        // Endpoint is the identity. Local values win, including credentials and bindings.
-        if (merged.rpcConfigs.some((r) => r.domain === rpc.domain && String(r.port) === String(rpc.port))) return;
-        let id = rpc.id;
-        if (!id || usedIds.has(id)) id = `sync-rpc-${Math.random().toString(36).slice(2)}`;
-        usedIds.add(id);
-        merged.rpcConfigs.push({ ...rpc, id });
-        const binding = remote.rpcPathBindings && remote.rpcPathBindings[rpc.id];
-        const paths = binding && Array.isArray(binding.pathIds) ? binding.pathIds.map((p) => remotePathIds.get(p)).filter(Boolean) : [];
-        const fallback = merged.downloadPaths[0] && merged.downloadPaths[0].id;
-        const pathIdsForRpc = paths.length ? [...new Set(paths)] : [fallback].filter(Boolean);
-        const defaultId = binding && remotePathIds.get(binding.defaultPathId);
-        merged.rpcPathBindings[id] = {
-          pathIds: pathIdsForRpc,
-          defaultPathId: pathIdsForRpc.includes(defaultId) ? defaultId : pathIdsForRpc[0]
+    schedule: function (delayMs) {
+      if (!WebDAV.getConfig().url) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => { this.timer = 0; this.runSync(); }, delayMs === undefined ? 2000 : delayMs);
+    },
+    // 所有上传排成一队，同一时间只跑一个。
+    enqueue: function (task) {
+      const run = this.chain.then(() => task(), () => task());
+      this.chain = run.catch(() => {});
+      return run;
+    },
+    // onMerged：读完云端并合并进本机后就回调（例如分享页自动保存只需要最新名单），不等上传完成；
+    // 读取失败时随最终结果回调。callback 仍在整次同步（含上传）结束后回调。
+    runSync: function (callback, onMerged) {
+      clearTimeout(this.timer);
+      this.timer = 0;
+      if (callback) this.waiters.push(callback);
+      if (onMerged) this.mergedWaiters.push(onMerged);
+      if (this.queued) return;
+      this.queued = true;
+      this.enqueue(async () => {
+        this.queued = false;
+        const waiters = this.waiters.splice(0);
+        let early = this.mergedWaiters.splice(0);
+        const notify = (result) => {
+          const list = early;
+          early = [];
+          list.forEach((cb) => { try { cb(result); } catch (error) { console.error(error); } });
         };
+        let result;
+        try { result = await this.syncOnce(notify); } catch (error) {
+          console.error('[夸克懒得点] 同步出错', error);
+          result = { ok: false, reason: 'error' };
+        }
+        notify(result);
+        waiters.forEach((cb) => { try { cb(result); } catch (error) { console.error(error); } });
+        return result;
       });
-      return merged;
     },
-    mergeRemoteSettings: function (cloudData) {
-      if (!cloudData || !cloudData.rpcSettings) return;
-      const current = GM_getValue('rpc_helper_settings_v3', null);
-      const merged = this.mergeRpcSettings(current, cloudData.rpcSettings);
-      if (JSON.stringify(current) !== JSON.stringify(merged)) {
-        GM_setValue('rpc_helper_settings_v3', merged);
-        RpcHelper.reloadSettings();
-      }
-    },
-    applyRemoteSettings: function (cloudData) {
-      // 云端覆盖本地：完整快照中的每个键（WebDAV 账号除外）都写回本地。
-      Object.entries(cloudValues(cloudData)).forEach(([key, value]) => {
-        if (!SYNC_EXCLUDED_KEYS.has(key) && value !== undefined) GM_setValue(key, value);
-      });
-      if (cloudData.rpcSettings && Array.isArray(cloudData.rpcSettings.rpcConfigs)) {
-        GM_setValue('rpc_helper_settings_v3', cloudData.rpcSettings);
-      }
-      if (cloudData.rpcActive && typeof cloudData.rpcActive.rpcId === 'string') {
-        GM_setValue('rpc_active_v1', cloudData.rpcActive);
-      }
-      if (cloudData.options && typeof cloudData.options === 'object') {
-        if (typeof cloudData.options.autoSave === 'boolean') setAutoSaveEnabled(cloudData.options.autoSave);
-        if (cloudData.options.features && typeof cloudData.options.features === 'object') GM_setValue(FEATURE_OPTIONS_KEY, cloudData.options.features);
-      }
-      if (Array.isArray(cloudData.syncAudits)) setSyncAudits(cloudData.syncAudits.slice(0, MAX_SYNC_AUDITS));
-      if (typeof RpcHelper !== 'undefined') RpcHelper.reloadSettings();
-    },
-    applyCloudData: function (cloudData, mode) {
-      if (!cloudData) return;
-      const applyMode = mode || 'merge';
 
-      if (applyMode === 'replace') {
-        this.applyRemoteSettings(cloudData);
-        setBlockedList(this.replaceUserList(cloudData.blocked));
-        setWarningList(this.replaceUserList(cloudData.warning));
-        setLogs(this.normalizeLogs(cloudData.logs));
-        return;
-      }
-
-      // 合并名单、日志与 RPC 配置；同一服务器以本地设置为准。功能开关：本机没设过的项采用云端值，已设过的以本机为准。
-      this.mergeRemoteSettings(cloudData);
-      const remoteFeatures = cloudData.options && cloudData.options.features;
-      if (remoteFeatures && typeof remoteFeatures === 'object') {
-        const localFeatures = GM_getValue(FEATURE_OPTIONS_KEY, {});
-        const mergedFeatures = { ...remoteFeatures, ...localFeatures };
-        if (JSON.stringify(mergedFeatures) !== JSON.stringify(localFeatures)) GM_setValue(FEATURE_OPTIONS_KEY, mergedFeatures);
-      }
-      setBlockedList(this.mergeUserList(getBlockedList(), cloudData.blocked));
-      setWarningList(this.mergeUserList(getWarningList(), cloudData.warning));
-      setLogs(this.normalizeLogs(this.normalizeLogs(getLogs()).concat(this.normalizeLogs(cloudData.logs))));
-      // 其余数据：失败记录/同步记录按 id/时间合并；其他键（登录令牌、当前 RPC 选择等）本机没有时才采用云端值。
-      const values = cloudValues(cloudData);
-      if (Array.isArray(values[RPC_FAILURE_KEY])) setRpcFailures(mergeById(getRpcFailures(), values[RPC_FAILURE_KEY], MAX_RPC_FAILURES));
-      const audits = Array.isArray(values[SYNC_AUDIT_KEY]) ? values[SYNC_AUDIT_KEY] : cloudData.syncAudits;
-      if (Array.isArray(audits)) {
-        const seen = new Set(getSyncAudits().map((a) => `${a.time}|${a.mode}|${a.status}`));
-        const merged = getSyncAudits().concat(audits.filter((a) => a && !seen.has(`${a.time}|${a.mode}|${a.status}`)));
-        merged.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
-        setSyncAudits(merged.slice(0, MAX_SYNC_AUDITS));
-      }
-      const handled = new Set([STORAGE_KEY, WARNING_KEY, LOG_KEY, FEATURE_OPTIONS_KEY, SYNC_AUDIT_KEY, RPC_FAILURE_KEY, 'rpc_helper_settings_v3', ...SYNC_EXCLUDED_KEYS]);
-      Object.entries(values).forEach(([key, value]) => {
-        if (handled.has(key) || value === undefined) return;
-        if (GM_getValue(key, undefined) === undefined) GM_setValue(key, value);
+    // 云端数据换成统一的「键 → 值」快照；旧版本文件缺的键从旧字段补上。
+    remoteValues: function (cloudData) {
+      const data = cloudData && typeof cloudData === 'object' ? cloudData : {};
+      const values = { ...cloudValues(data) };
+      const options = data.options && typeof data.options === 'object' ? data.options : {};
+      const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+      [[STORAGE_KEY, data.blocked, Array.isArray], [WARNING_KEY, data.warning, Array.isArray], [LOG_KEY, data.logs, Array.isArray],
+        ['rpc_helper_settings_v3', data.rpcSettings, (v) => isObject(v) && Array.isArray(v.rpcConfigs)],
+        ['rpc_active_v1', data.rpcActive, (v) => isObject(v) && typeof v.rpcId === 'string'],
+        [AUTO_SAVE_ENABLED_KEY, options.autoSave, (v) => typeof v === 'boolean'],
+        [FEATURE_OPTIONS_KEY, options.features, isObject],
+        [SYNC_AUDIT_KEY, data.syncAudits, Array.isArray]
+      ].forEach(([key, value, valid]) => { if (values[key] === undefined && valid(value)) values[key] = value; });
+      SYNC_EXCLUDED_KEYS.forEach((key) => { delete values[key]; });
+      return values;
+    },
+    remoteTimes: function (cloudData) {
+      const times = cloudData && cloudData.times;
+      return times && typeof times === 'object' && !Array.isArray(times) ? times : {};
+    },
+    // 把合并结果写回本机：只写有变化的键，删掉合并后不存在的键（只跟本机有关的键除外）。
+    writeLocal: function (values, previous, keepLocalOnly) {
+      const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+      let rpcChanged = false;
+      Object.keys(values).forEach((key) => {
+        if (SYNC_EXCLUDED_KEYS.has(key)) return;
+        if (has(previous, key) && syncHash(previous[key]) === syncHash(values[key])) return;
+        GM_setValue(key, values[key]);
+        if (key.startsWith('rpc_')) rpcChanged = true;
       });
+      Object.keys(previous).forEach((key) => {
+        if (has(values, key) || SYNC_EXCLUDED_KEYS.has(key) || (keepLocalOnly !== false && isSyncLocalOnlyKey(key))) return;
+        syncDeleteValue(key);
+        if (key.startsWith('rpc_')) rpcChanged = true;
+      });
+      if (rpcChanged && typeof RpcHelper !== 'undefined' && RpcHelper.reloadSettings) RpcHelper.reloadSettings();
+    },
+    // 把云端数据合并进本机。合并后本机已经包含云端的内容，所以 base 记为云端此刻的样子。
+    mergeIntoLocal: function (cloudData) {
+      return withSyncHashCache(() => this.mergeIntoLocalNow(cloudData));
+    },
+    mergeIntoLocalNow: function (cloudData) {
+      const state = this.loadState();
+      const url = this.currentUrl();
+      const local = collectSyncValues();
+      this.stamp(state, local);
+      const remote = cloudData ? this.remoteValues(cloudData) : {};
+      // 换了 WebDAV 地址或云端文件不存在时，旧的 base 不再可信，按并集合并，避免误删。
+      let base = cloudData && state.baseUrl === url ? state.base : null;
+      // 上次上传后，云端的版本链里没有本机那次上传：说明它被其它设备的上传覆盖了（服务器不支持版本号时可能发生）。
+      // 这时不能把「本机上传的内容」当作 base，否则本机刚加的条目会被当成被删除；改用上传前读到的云端作 base，
+      // 本机的新增会作为本机改动重新上传，对方的改动照常合并进来。
+      if (base && cloudData && state.baseRev) {
+        const revs = Array.isArray(cloudData.revs) ? cloudData.revs : [];
+        if (!revs.includes(state.baseRev)) base = state.prevBase && typeof state.prevBase === 'object' ? state.prevBase : null;
+      }
+      const firstSync = Boolean(cloudData) && !base;
+      const merged = mergeSyncSnapshots(local, remote, base, state.times, this.remoteTimes(cloudData), firstSync);
+      this.writeLocal(merged.values, local);
+      state.times = merged.times;
+      state.base = cloudData ? syncFingerprint(remote) : null;
+      state.baseRev = null;
+      state.prevBase = null;
+      state.baseUrl = url;
+      state.seen = syncTimeHashes(merged.values);
+      if (!cloudData || syncDiffers(merged.values, remote)) state.dirty = true;
+      this.saveState(state);
+      return { values: merged.values, times: merged.times, dirty: Boolean(state.dirty),
+        revs: cloudData && Array.isArray(cloudData.revs) ? cloudData.revs : [] };
+    },
+    // rev：本次上传的版本号；revs：云端最近的版本链（新的在前），用来判断本机的上传有没有被其它设备覆盖。
+    buildPayload: function (values, times, parentRevs) {
+      const state = this.loadState();
+      const list = (key) => (Array.isArray(values[key]) ? values[key] : []);
+      const rev = `${state.device}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      // values 和 times 是新格式；下面的字段保留给旧版本读取。
+      return {
+        schema: 4,
+        values,
+        times: times || {},
+        device: state.device,
+        rev,
+        revs: [rev, ...(Array.isArray(parentRevs) ? parentRevs : []).filter((r) => typeof r === 'string')].slice(0, SYNC_MAX_REVS),
+        blocked: list(STORAGE_KEY),
+        warning: list(WARNING_KEY),
+        logs: list(LOG_KEY),
+        rpcSettings: values.rpc_helper_settings_v3 === undefined ? null : values.rpc_helper_settings_v3,
+        rpcActive: values.rpc_active_v1 === undefined ? null : values.rpc_active_v1,
+        options: {
+          autoSave: values[AUTO_SAVE_ENABLED_KEY] !== false,
+          features: values[FEATURE_OPTIONS_KEY] && typeof values[FEATURE_OPTIONS_KEY] === 'object' ? values[FEATURE_OPTIONS_KEY] : {}
+        },
+        syncAudits: list(SYNC_AUDIT_KEY),
+        updated: Date.now()
+      };
+    },
+    // createOnly：云端还没有文件时带 If-None-Match: *，别的设备抢先建好了就返回 412，重新合并而不是覆盖。
+    put: function (payload, etag, createOnly) {
+      const headers = { 'Content-Type': 'application/json;charset=UTF-8' };
+      if (etag) headers['If-Match'] = etag;
+      if (createOnly) headers['If-None-Match'] = '*';
+      return WebDAV.request('PUT', { timeoutMs: 15000, headers, data: JSON.stringify(payload) });
+    },
+    markUploaded: function (payload) {
+      withSyncHashCache(() => {
+        const state = this.loadState();
+        // 上传前读到的云端（mergeIntoLocal 记下的 base）留作备用：本次上传若被其它设备覆盖，下次同步用它作 base。
+        state.prevBase = state.base;
+        state.base = syncFingerprint(payload.values);
+        state.baseRev = payload.rev;
+        state.baseUrl = this.currentUrl();
+        // 上传期间本机又有改动的话，保留待上传标记并再排一次。
+        state.dirty = syncDiffers(collectSyncValues(), payload.values);
+        this.saveState(state);
+        if (state.dirty) this.schedule();
+      });
+    },
+    // 一次完整同步：读云端（带版本号）→ 合并进本机 → 用版本号上传，别的设备抢先改过就重来，最多 3 次。
+    // 云端文件不存在或内容损坏（无法解析）时按「云端为空」处理，用本机数据重建；损坏文件同样用版本号/重读核对，
+    // 只覆盖刚才读到的那一份，不会盖掉其它设备同时写入的正常数据。
+    syncOnce: async function (onMerged) {
+      if (!WebDAV.getConfig().url) return { ok: false, reason: 'no-config' };
+      let useConditional = true;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const got = await WebDAV.fetchCloud(8000);
+        const corrupt = got.reason === 'parse-error';
+        if (!got.ok && !corrupt) return { ok: false, reason: `云端拉取失败：${got.reason}，已阻止上传`, status: got.status };
+        if (corrupt) console.warn('[夸克懒得点] 云端文件无法解析，将用本机数据重建');
+        const merged = this.mergeIntoLocal(got.cloudData);
+        // 本机已经包含云端最新内容，等待「拉取」的调用方（如分享页自动保存）可以继续，上传在后台完成。
+        if (onMerged) onMerged({ ok: true, reason: got.reason, status: got.status });
+        if (!merged.dirty) return { ok: true, reason: 'up-to-date', status: got.status };
+        const etag = useConditional ? got.etag : '';
+        const createOnly = useConditional && got.status === 404;
+        if (!etag) {
+          // 服务器不给版本号时，上传前再读一次，云端变了就重新合并。
+          const again = await WebDAV.fetchCloud(8000);
+          if (!again.ok) return { ok: false, reason: `云端拉取失败：${again.reason}，已阻止上传`, status: again.status };
+          if (again.status !== got.status || again.text !== got.text) continue;
+        }
+        const payload = this.buildPayload(merged.values, merged.times, merged.revs);
+        const put = await this.put(payload, etag, createOnly);
+        if (put.status === 412) {
+          // 条件不满足：云端确实变了就重新合并；没变说明服务器不支持这些条件头，改用上传前再读一次的办法。
+          const check = await WebDAV.fetchCloud(8000);
+          if (check.ok && check.status === got.status && check.text === got.text) useConditional = false;
+          continue;
+        }
+        if (!put.ok && createOnly && ![401, 403].includes(put.status)) {
+          // 个别服务器不接受 If-None-Match，去掉条件头再试。
+          useConditional = false;
+          continue;
+        }
+        if (!put.ok) return { ok: false, reason: put.reason, status: put.status };
+        this.markUploaded(payload);
+        return { ok: true, status: put.status };
+      }
+      return { ok: false, reason: '云端一直在被其它设备修改，稍后有改动时会再试' };
+    },
+
+    // 上次关闭页面前还有没上传的改动时，打开页面后补传；页面关闭时立即上传还在等待的改动。
+    boot: function () {
+      if (typeof window === 'undefined' || window.top !== window) return;
+      if (GM_getValue(SYNC_LEGACY_BACKUP_KEY, undefined) !== undefined) syncDeleteValue(SYNC_LEGACY_BACKUP_KEY);
+      window.addEventListener('pagehide', () => { if (this.timer) this.runSync(); });
+      if (this.loadState().dirty) this.schedule(5000);
     }
   };
+  CloudSync.boot();
 
   function pullCloudWithSoftTimeout(timeoutMs) {
     return new Promise((resolve) => {
@@ -1284,35 +1547,18 @@
         resolve();
       };
 
-      WebDAV.pull(finish, { timeoutMs: timeoutMs || FLOW.pullWaitMs, applyMode: 'merge' });
+      WebDAV.pull(finish);
       setTimeout(finish, (timeoutMs || FLOW.pullWaitMs) + 200);
     });
   }
 
-  function syncCloudToLocalReplace(onDone) {
-    WebDAV.pull((result) => {
-      if (result && result.ok && result.reason !== 'not-found') {
-        showSyncResult('replace', { ok: true, status: result.status });
-      } else {
-        showSyncResult('replace', { ok: false, reason: (result && result.reason) || 'unknown' });
-      }
-      if (onDone) onDone();
-    }, { timeoutMs: 8000, applyMode: 'replace' });
-  }
-
+  // 立即同步：读云端、逐项合并、用版本号上传，和平时自动同步走同一条路。
+  // 云端没有文件或文件损坏时自动用本机数据重建，本机新装时自动拿到云端数据，不需要手动选择覆盖方向。
   function syncMergeBidirectional(onDone) {
-    WebDAV.pull((result) => {
-      const safeToPush = result && result.ok;
-      if (safeToPush) {
-        WebDAV.push((pushResult) => {
-          showSyncResult('merge', pushResult);
-          if (onDone) onDone();
-        });
-      } else {
-        showSyncResult('merge', { ok: false, reason: `云端拉取失败：${(result && result.reason) || 'unknown'}，已阻止上传` });
-        if (onDone) onDone();
-      }
-    }, { timeoutMs: 6000, applyMode: 'merge' });
+    CloudSync.runSync((result) => {
+      showSyncResult('merge', result);
+      if (onDone) onDone();
+    });
   }
 
   function getTargetSharerInfo() {
@@ -1497,10 +1743,15 @@
 
     const infoDiv = document.createElement('div');
     infoDiv.style.cssText = 'margin-top:20px;color:#ddd;text-align:center;font-size:16px;line-height:1.6;';
-    infoDiv.innerHTML = `
-      <p>上次保存时间: <span style="color:white;font-weight:bold">${log.time}</span></p>
-      <p>文件标题: ${log.title}</p>
-    `;
+    // 标题来自分享页，只按纯文本显示，不能拼进 innerHTML。
+    const timeLine = document.createElement('p');
+    const timeValue = document.createElement('span');
+    timeValue.style.cssText = 'color:white;font-weight:bold';
+    timeValue.textContent = String(log.time || '');
+    timeLine.append('上次保存时间: ', timeValue);
+    const titleLine = document.createElement('p');
+    titleLine.textContent = `文件标题: ${log.title || ''}`;
+    infoDiv.append(timeLine, titleLine);
 
     const btnContainer = document.createElement('div');
     btnContainer.style.marginTop = '40px';
@@ -1849,7 +2100,7 @@
 
   function showSyncResult(mode, result) {
     const ok = Boolean(result && result.ok);
-    const labels = { push: '本地覆盖云端', merge: '合并同步', replace: '云端覆盖本地' };
+    const labels = { merge: '同步' };
     const label = labels[mode] || mode;
     const detail = result && (result.status || result.reason);
     addSyncAudit(mode, ok ? 'success' : 'failed', String(detail || 'unknown'));
@@ -1859,9 +2110,6 @@
       box.textContent = `${label}：${ok ? '成功' : `失败（${detail || 'unknown'}）`}`;
       box.style.color = ok ? '#167647' : '#b42318';
     }
-  }
-  function syncLocalToCloudOverwrite(onDone) {
-    WebDAV.push((result) => { showSyncResult('push', result); if (onDone) onDone(); });
   }
 
   function runSelectorHealthCheck() {
@@ -2053,32 +2301,16 @@
     const syncSection = document.createElement('div');
     syncSection.style.cssText = 'padding:10px;border:1px solid #eee;border-radius:8px;background:#fff;';
     const syncTitle = document.createElement('h4');
-    syncTitle.innerText = '云端同步策略';
+    syncTitle.innerText = '云端同步';
     syncTitle.style.cssText = 'margin:0 0 6px 0;font-size:16px;';
     const syncDesc = document.createElement('div');
     syncDesc.style.cssText = 'font-size:12px;color:#666;margin-bottom:6px;';
-    syncDesc.innerText = 'x=云端：支持 x+本地（合并）、本地覆盖x、x覆盖本地。';
+    syncDesc.innerText = '本机有改动时自动同步：一边新增、修改或删除的条目同步到另一边；云端为空或损坏时用本机数据重建，新设备自动取回云端数据。';
 
     const syncMergeBtn = document.createElement('button');
-    syncMergeBtn.innerText = '☁️ 合并同步 (x+本地)';
+    syncMergeBtn.innerText = '☁️ 立即同步';
     syncMergeBtn.style.cssText = 'margin-right:8px;color:#1565c0;';
     syncMergeBtn.onclick = function () { syncMergeBidirectional(); };
-
-    const localToCloudBtn = document.createElement('button');
-    localToCloudBtn.innerText = '⬆️ 本地覆盖云端';
-    localToCloudBtn.style.cssText = 'margin-right:8px;color:#8a2be2;';
-    localToCloudBtn.onclick = function () {
-      if (!qkNotice('确认执行【本地覆盖云端】？云端将被当前设备数据覆盖。')) return;
-      syncLocalToCloudOverwrite();
-    };
-
-    const cloudToLocalBtn = document.createElement('button');
-    cloudToLocalBtn.innerText = '⬇️ 云端覆盖本地';
-    cloudToLocalBtn.style.cssText = 'color:#b36b00;';
-    cloudToLocalBtn.onclick = function () {
-      if (!qkNotice('确认执行【云端覆盖本地】？本地数据将被云端替换。')) return;
-      syncCloudToLocalReplace();
-    };
 
     const syncResult = document.createElement('div');
     syncResult.className = 'qk-sync-result';
@@ -2119,8 +2351,6 @@
     syncSection.appendChild(syncTitle);
     syncSection.appendChild(syncDesc);
     syncSection.appendChild(syncMergeBtn);
-    syncSection.appendChild(localToCloudBtn);
-    syncSection.appendChild(cloudToLocalBtn);
     syncSection.appendChild(syncResult);
     syncSection.appendChild(healthCheckBtn);
     syncSection.appendChild(healthResult);
@@ -2162,13 +2392,14 @@
     testWebdavBtn.innerText = '保存并测试连接';
     testWebdavBtn.onclick = function () {
       WebDAV.setConfig({ url: urlInput.value.trim(), user: userInput.value.trim(), pass: passInput.value });
+      // 首次配置时直接走一次同步：云端为空用本机数据建立，本机为空则取回云端数据。
       WebDAV.pull((result) => {
         if (result && result.ok) {
           notifyToast('✅ 连接成功', 'success');
         } else {
           notifyToast(`❌ 连接失败：${(result && result.reason) || 'unknown'}`, 'error');
         }
-      }, { timeoutMs: 6000, applyMode: 'merge' });
+      });
     };
 
     webdavSection.appendChild(webdavTitle);
@@ -2459,7 +2690,6 @@
     const ON_TCLOUD = SITE_HOST === 'cloud.189.cn';
     const ON_XUNLEI = SITE_HOST === 'pan.xunlei.com';
     const ON_MCLOUD = SITE_HOST === 'yun.139.com';
-    const ON_123PAN = SITE_HOST === 'yun.123pan.cn';
     const ON_115 = SITE_HOST === '115.com';
     const ON_115_AUX = is115RelatedHost() && !ON_115;
     const ON_BAIDU = SITE_HOST === 'pan.baidu.com';
@@ -2988,11 +3218,6 @@
         @media (max-width:620px) { .qk-guangya-auth-fields { grid-template-columns:1fr; } .qk-guangya-auth { padding:12px; } .qk-guangya-auth .rpc-helper-btn { min-height:40px; } }
         .qk-rpc-guangya-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:4px 0 10px 28px; min-height:44px; box-sizing:border-box; }
         .qk-rpc-guangya-row #${CONTAINER_ID} { margin:0; }
-        .qk-rpc-123-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; min-height:36px; box-sizing:border-box; }
-        .qk-rpc-123-row #${CONTAINER_ID} { margin:0; }
-        .qk-rpc-123-row #${CONTAINER_ID} .qk-rpc-server { width:auto !important; max-width:180px; }
-        .qk-rpc-123-row #${CONTAINER_ID} .qk-rpc-path { width:auto !important; max-width:360px; }
-        .homeClass > .qk-rpc-123-row + .home-nav { margin-top:12px; }
         .qk-rpc-uc-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding:10px 0 12px; border-top:1px solid #f0f0f0; min-height:32px; box-sizing:border-box; }
         /* 官方 .share-info 固定 height:116px，追加一行后需放开高度，否则会盖住下方「全部文件」栏。 */
         .share-detail-content .share-info:has(> .qk-rpc-uc-row) { height:auto !important; }
@@ -3290,7 +3515,7 @@
       container.appendChild(btnSettings);
       container.appendChild(selectServer);
       container.appendChild(selectPath);
-      if (ON_QUARK || ON_TCLOUD || ON_XUNLEI || ON_MCLOUD || ON_123PAN || ON_115 || ON_BAIDU || ON_UC || ON_GUANGYA) {
+      if (ON_QUARK || ON_TCLOUD || ON_XUNLEI || ON_MCLOUD || ON_115 || ON_BAIDU || ON_UC || ON_GUANGYA) {
         container.appendChild(btnSend);
         container.appendChild(btnCopyCommand);
         container.appendChild(btnRetryFailed);
@@ -3309,7 +3534,7 @@
       }
 
       function autoSelectCurrentPage() {
-        const feature = ON_QUARK ? 'quarkSelectAll' : ON_UC ? 'ucSelectAll' : ON_115 ? '115SelectAll' : ON_BAIDU ? 'baiduSelectAll' : ON_TCLOUD ? 'tcloudSelectAll' : ON_MCLOUD ? 'mcloudSelectAll' : ON_123PAN ? '123panSelectAll' : ON_GUANGYA ? 'guangyaSelectAll' : 'xunleiSelectAll';
+        const feature = ON_QUARK ? 'quarkSelectAll' : ON_UC ? 'ucSelectAll' : ON_115 ? '115SelectAll' : ON_BAIDU ? 'baiduSelectAll' : ON_TCLOUD ? 'tcloudSelectAll' : ON_MCLOUD ? 'mcloudSelectAll' : ON_GUANGYA ? 'guangyaSelectAll' : 'xunleiSelectAll';
         if (!featureEnabled(feature)) return false;
         if (ON_QUARK && !shouldHandleListPage()) return false;
         const doc = getPageWindow().document;
@@ -3366,14 +3591,13 @@
         'pan.baidu.com': { head: '.wp-s-pan-table__header label.u-checkbox, .wp-s-pan-table__header-select label', rows: '.wp-s-pan-table__body input[type="checkbox"], .wp-s-file-grid-list__item, .wp-s-file-contain-list__item', checked: '.is-checked' },
         'yun.139.com': { head: '.document_table_header .checkbox', rows: '.document_table_list_item', checked: '.document_table_header_checked' },
         'pan.xunlei.com': { head: '.pan-list-header label[class*="FileCheckBox__checkbox"]', rows: '[class*="SourceListItem__item--"]', checked: '.is-checked' },
-        'yun.123pan.cn': { head: '[class*="mfy_h-table-module__thead"] label[class*="selectionCheckbox"], .ant-table-thead input[type="checkbox"]', rows: '[class*="mfy_h-table-module__row"], .ant-table-tbody tr[data-row-key]', checked: '[class*="checkbox-module__checked"], .ant-checkbox-checked' },
         'cloud.189.cn': { head: '.c-file-list [class*="file-list-li-head"] label.ant-checkbox-wrapper', rows: '.c-file-list .c-file-item', checked: '.ant-checkbox-wrapper-checked, .ant-checkbox-checked' },
         'www.guangyapan.com': { head: '.swangpan-file-list-table__header .swangpan-checkbox__input', rows: '.swangpan-file-list-table__body .swangpan-file-list-table__row', checked: ':checked' }
       };
       let autoSelectRoute = '';
       let autoSelectPending = '';
       function scheduleAutoSelect() {
-        const feature = ON_QUARK ? 'quarkSelectAll' : ON_UC ? 'ucSelectAll' : ON_115 ? '115SelectAll' : ON_BAIDU ? 'baiduSelectAll' : ON_TCLOUD ? 'tcloudSelectAll' : ON_MCLOUD ? 'mcloudSelectAll' : ON_123PAN ? '123panSelectAll' : ON_GUANGYA ? 'guangyaSelectAll' : 'xunleiSelectAll';
+        const feature = ON_QUARK ? 'quarkSelectAll' : ON_UC ? 'ucSelectAll' : ON_115 ? '115SelectAll' : ON_BAIDU ? 'baiduSelectAll' : ON_TCLOUD ? 'tcloudSelectAll' : ON_MCLOUD ? 'mcloudSelectAll' : ON_GUANGYA ? 'guangyaSelectAll' : 'xunleiSelectAll';
         if (!featureEnabled(feature)) return;
         const doc = getPageWindow().document;
         const routeHref = location.href;
@@ -3882,57 +4106,6 @@
           },
           onerror: () => reject(new Error('139 取链请求失败')),
           ontimeout: () => reject(new Error('139 取链超时'))
-        }));
-      }
-
-      function pan123SelectedFiles() {
-        const el = getPageWindow().document.querySelector('.ant-table-wrapper, .tiled-list, .file-list, .single-file-sharing-container-content, .custom-table-wrapper, [class^="mfy_h-table-module__shell__"]');
-        if (!el) return [];
-        const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
-        let fiber = key && el[key];
-        for (let i = 0; fiber && i < 40; i++, fiber = fiber.return) {
-          const props = fiber.memoizedProps || fiber.pendingProps;
-          if (!props || !Array.isArray(props.dataSource)) continue;
-          const selected = props.rowSelection?.selectedRowKeys || [];
-          return props.dataSource.filter((x) => x && x.Type === 0 && (x.checked || selected.includes(x.FileId)));
-        }
-        return [];
-      }
-
-      async function pan123GetDownloadUrl(file) {
-        const store = getPageWindow().localStorage;
-        const token = store.getItem('authorToken');
-        if (!token) throw new Error('123 盘未登录或令牌失效');
-        const headers = {
-          Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json; charset=UTF-8',
-          Authorization: `Bearer ${token}`,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) 123pan/3.2.3 Chrome/108.0.5359.215 Electron/22.3.27 Safari/537.36 WebView/1.0',
-          'Sec-Ch-Ua': '"Not?A_Brand";v="8", "Chromium";v="108"',
-          Platform: 'web', Platform_os: '123pan/v323(Windows10.0.26200)',
-          'App-Version': '323', LoginUuid: store.getItem('LoginUuid') || '', Devicename: '', 'Mac-Addr': ''
-        };
-        const body = { driveId: 0, etag: file.Etag, fileId: file.FileId, s3keyFlag: file.S3KeyFlag, type: file.Type, fileName: file.FileName, size: file.Size };
-        return new Promise((resolve, reject) => GM_xmlhttpRequest({
-          method: 'POST', url: 'https://api.123pan.cn/api/v2/file/download_info', headers,
-          data: JSON.stringify(body), timeout: 18000,
-          onload(response) {
-            try {
-              const json = JSON.parse(response.responseText);
-              if (json.code !== 0 || !json.data?.dispatchList?.length || !json.data?.downloadPath) {
-                reject(new Error(`123 盘接口 ${json.code || response.status}：${json.message || '未获得下载地址'}`)); return;
-              }
-              const link = `${json.data.dispatchList[0].prefix || ''}${json.data.downloadPath}`;
-              let parsed = new URL(link);
-              const encoded = parsed.searchParams.get('params');
-              if (encoded) {
-                try { parsed = new URL(decodeURIComponent(escape(atob(encoded)))); } catch (error) { /* 此线路可能不用 Base64 包裹 */ }
-              }
-              if (!/^https?:$/.test(parsed.protocol)) throw new Error('123 盘链接不是 HTTP(S)');
-              resolve(parsed.href);
-            } catch (error) { reject(error); }
-          },
-          onerror: () => reject(new Error('123 盘取链请求失败')),
-          ontimeout: () => reject(new Error('123 盘取链超时'))
         }));
       }
 
@@ -5149,18 +5322,6 @@
           getLinks: (idents) => settleLinks(idents.map((x) => mcloudGetDownloadUrl(x))),
           options: (ident) => ({ out: safeSegment(ident.contentName) })
         },
-        'yun.123pan.cn': {
-          label: '123',
-          async collect() {
-            const files = pan123SelectedFiles();
-            if (!files.length) notifyToast('请先勾选文件（文件夹请打开后勾选文件）', 'warning');
-            return files;
-          },
-          nameOf: (f) => f.FileName,
-          ident: (f) => ({ Etag: f.Etag, FileId: f.FileId, S3KeyFlag: f.S3KeyFlag, Type: f.Type, FileName: f.FileName, Size: f.Size }),
-          getLinks: (idents) => settleLinks(idents.map((x) => pan123GetDownloadUrl(x))),
-          options: (ident) => ({ out: safeSegment(ident.FileName) })
-        },
         '115.com': {
           label: '115',
           async collect(onProgress) {
@@ -5448,7 +5609,7 @@
           close.onclick = () => overlay.remove();
           tabs.appendChild(close);
         }
-        const siteName = { 'pan.quark.cn':'夸克', '115.com':'115', 'drive.uc.cn':'UC', 'pan.baidu.com':'百度', 'yun.139.com':'139', 'cloud.189.cn':'天翼', 'pan.xunlei.com':'迅雷', 'yun.123pan.cn':'123', 'www.guangyapan.com':'光鸭' }[SITE_HOST] || (ON_115_AUX ? '115' : SITE_HOST);
+        const siteName = { 'pan.quark.cn':'夸克', '115.com':'115', 'drive.uc.cn':'UC', 'pan.baidu.com':'百度', 'yun.139.com':'139', 'cloud.189.cn':'天翼', 'pan.xunlei.com':'迅雷', 'www.guangyapan.com':'光鸭' }[SITE_HOST] || (ON_115_AUX ? '115' : SITE_HOST);
         const pageNames = { ...(!ON_115_AUX ? { rpc: 'RPC服务器与保存位置' } : {}), general: `${siteName}专属`, blocked: '红橙名单', logs: '日志', sync: 'WebDAV同步' };
         let sections = null;
         const siteFeatures = {
@@ -5458,7 +5619,6 @@
           'yun.139.com': [['mcloudShareSharerFilter', '分享来源红/橙名单过滤'], ['mcloudSelectAll', '139 页面加载后自动全选当前页']],
           'cloud.189.cn': [['tcloudShareSharerFilter', '分享来源红/橙名单过滤'], ['tcloudSelectAll', '天翼页面加载后自动全选当前页']],
           'pan.xunlei.com': [['xunleiShareSharerFilter', '分享来源红/橙名单过滤'], ['xunleiSelectAll', '迅雷页面加载后自动全选当前页']],
-          'yun.123pan.cn': [['123panShareSharerFilter', '分享来源红/橙名单过滤'], ['123panSelectAll', '123 页面加载后自动全选当前页']],
           'www.guangyapan.com': [['guangyaShareSharerFilter', '分享来源红/橙名单过滤'], ['guangyaSelectAll', '光鸭页面加载后自动全选当前页'], ['guangyaTraverseFolders', '光鸭勾选文件夹时递归发送其中的文件（RPC）']]
         };
         const features = siteFeatures[ON_115_AUX ? '115.com' : SITE_HOST] || [];
@@ -6176,21 +6336,6 @@
             return;
           }
         }
-        if (ON_123PAN) {
-          // 首页工具栏是固定 40px 的单行 flex，塞入按钮组会被挤成多行并盖住面包屑；改为工具栏下方独立一行。
-          const operator = document.querySelector('.homeClass > .home-operator');
-          if (operator) {
-            let row = operator.parentElement.querySelector(':scope > .qk-rpc-123-row');
-            if (!row) {
-              row = document.querySelector('.qk-rpc-123-row') || document.createElement('div');
-              row.className = 'qk-rpc-123-row';
-            }
-            if (row.previousElementSibling !== operator) operator.insertAdjacentElement('afterend', row);
-            if (container.parentElement !== row) row.appendChild(container);
-            syncUIState();
-            return;
-          }
-        }
         let targetParent = null;
         let insertBeforeNode = null;
         if (ON_UC) {
@@ -6201,8 +6346,6 @@
             targetParent = document.querySelector('[class*="FileMenu__menus--"], [class*="FileMenu__menu--"]');
           } else if (ON_MCLOUD) {
             targetParent = document.querySelector('.top_button, .top-btns');
-          } else if (ON_123PAN) {
-            targetParent = document.querySelector('.content .content-header-container-wrap .rightInfo, .single-file-sharing-container-content-file-operate');
           } else if (ON_BAIDU) {
             targetParent = document.querySelector('.wp-s-agile-tool-bar__header');
           } else {
@@ -6809,7 +6952,7 @@
     '115.com': '115ShareSharerFilter', 'drive.uc.cn': 'ucShareSharerFilter',
     'pan.baidu.com': 'baiduShareSharerFilter', 'yun.139.com': 'mcloudShareSharerFilter',
     'cloud.189.cn': 'tcloudShareSharerFilter', 'pan.xunlei.com': 'xunleiShareSharerFilter',
-    'yun.123pan.cn': '123panShareSharerFilter', 'www.guangyapan.com': 'guangyaShareSharerFilter'
+    'www.guangyapan.com': 'guangyaShareSharerFilter'
   };
   const shareFilterEnabled = (site = SITE_HOST) => featureEnabled(shareFilterKeys[site] || 'shareSharerFilter');
   const is115SharerId = (value) => /^\d+$/.test(String(value || '').trim());
@@ -6986,9 +7129,9 @@
     }
   }
 
-  // 天翼 / 迅雷 / 139 / 123 分享页：监听各自原生「转存/保存到网盘」接口，成功后写入保存记录。
+  // 天翼 / 迅雷 / 139 分享页：监听各自原生「转存/保存到网盘」接口，成功后写入保存记录。
   // 接口均取自各站前端代码：天翼 createBatchTask(SHARE_SAVE)+checkBatchTask，迅雷 share/restore，
-  // 139 createOuterLinkBatchOprTask，123 restful/goapi/v1/file/copy/save。
+  // 139 createOuterLinkBatchOprTask。
   function deepFind(obj, keys, depth) {
     if (!obj || typeof obj !== 'object' || (depth || 0) > 6) return '';
     for (const key of keys) {
@@ -7031,13 +7174,6 @@
       info: /getOutLinkInfo|outlink\/info/,
       titleKeys: ['linkName', 'caName', 'coName', 'name'], userKeys: ['ownerNickName', 'nickName', 'ownerName', 'ownerAccount'], idKeys: ['ownerAccount', 'owner', 'userID'],
       save: (url, body, json) => /createOuterLinkBatchOprTask/.test(url) && (json.success === true || String(json.code) === '0' || String(json.resultCode) === '0')
-    },
-    {
-      site: 'yun.123pan.cn', label: '123',
-      page: () => SITE_HOST === 'yun.123pan.cn' && /^\/s\//.test(location.pathname),
-      info: /\/share\/(get|info)|share\/detail/,
-      titleKeys: ['ShareName', 'FileName'], userKeys: ['Nickname', 'NickName', 'UserNickName', 'CreatorNickName'], idKeys: ['UID', 'Uid', 'CreatorUid', 'UserId'],
-      save: (url, body, json) => /\/file\/copy\/save(\?|$)/.test(url) && Number(json.code) === 0
     },
     {
       site: 'www.guangyapan.com', label: '光鸭',
@@ -7099,7 +7235,7 @@
         name: state.user || '', hash: state.uid ? computeStringHash(`${conf.site}:${state.uid}`) : ''
       });
     };
-    const watched = (url) => conf.info.test(url) || /createBatchTask|checkBatchTask|share\/restore|createOuterLinkBatchOprTask|file\/copy\/save|restore_share|get_task_status/.test(url);
+    const watched = (url) => conf.info.test(url) || /createBatchTask|checkBatchTask|share\/restore|createOuterLinkBatchOprTask|restore_share|get_task_status/.test(url);
     const rawFetch = page.fetch;
     if (typeof rawFetch === 'function') {
       page.fetch = function (input, init) {
@@ -7419,8 +7555,24 @@
     start();
   }
 
-  // 教父页面只显示返回入口，不启动网盘/RPC 等无关模块。
+  // 教父页面：磁力直达和返回入口，不启动网盘/RPC 等无关模块。
   if (SITE_HOST === 'www.xn--wcv59z.com') {
+    if (window.top === window && location.protocol === 'https:') {
+      document.addEventListener('click', (event) => {
+        if (!location.pathname.startsWith('/mv/') || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const title = event.target.closest?.('#down table.bit_list td:first-child a[href^="/bt/"]');
+        if (!title) return;
+
+        // 同行磁力带文件名，子页“磁力下载”只使用大写哈希。
+        const magnet = title.closest('tr')?.querySelector('a[href^="magnet:?"]');
+        const match = magnet?.href.match(/^magnet:\?xt=urn:btih:([a-f0-9]{40})(?:&|$)/i);
+        if (!match) return;
+        event.preventDefault();
+        location.assign('magnet:?xt=urn:btih:' + match[1].toUpperCase());
+      }, true);
+    }
+
     const mountReturnButton = () => {
       if (document.getElementById('qk-jiaofu-return')) return;
       const button = document.createElement('button');
@@ -7632,7 +7784,7 @@
   install115FileFilter();
   install115HdhiveTransfer();
   const IS_QUARK = SITE_HOST === 'pan.quark.cn';
-  const IS_SUPPORTED_DRIVE = IS_QUARK || ['115.com', 'drive.uc.cn', 'cloud.189.cn', 'pan.xunlei.com', 'yun.139.com', 'yun.123pan.cn', 'pan.baidu.com', 'www.guangyapan.com'].includes(SITE_HOST);
+  const IS_SUPPORTED_DRIVE = IS_QUARK || ['115.com', 'drive.uc.cn', 'cloud.189.cn', 'pan.xunlei.com', 'yun.139.com', 'pan.baidu.com', 'www.guangyapan.com'].includes(SITE_HOST);
 
   if (location.pathname === '/' && SITE_HOST === '115.com' && featureEnabled('115AutoRedirect')) {
     const cid = new URLSearchParams(location.search).get('cid');
