@@ -116,6 +116,188 @@ test('上传时云端刚被其它设备改过：版本号对不上就重新合�
   assert.equal(a.names('blocked_users_v2'), 'mine,theirs,x');
 });
 
+// 两端使用相同 ETag，确保不能靠服务器偶然返回 412 来避免覆盖。
+function switchingDevice() {
+  const old = makeServer(), next = makeServer(), trace = [];
+  old.write({ values: { blocked_users_v2: [user('old')] } });
+  next.write({ values: { blocked_users_v2: [user('new')] } });
+  const a = makeDevice({ handle(req) {
+    const target = req.url.includes('/next/') ? next : old;
+    trace.push(`${req.method} ${target === next ? 'new' : 'old'}`);
+    return target.handle(req);
+  } }, { blocked_users_v2: [user('local')] });
+  const switchToNew = () => a.context.WebDAV.setConfig({ ...a.store.webdav_config, url: 'https://dav.example.test/next/' });
+  return { a, old, next, trace, switchToNew };
+}
+
+test('旧地址读取中切换：丢弃旧响应，先读取新地址，再合并本机数据上传', async () => {
+  const { a, old, next, trace, switchToNew } = switchingDevice();
+  const handle = old.handle;
+  old.handle = req => {
+    const response = handle(req);
+    switchToNew();
+    return response;
+  };
+  const callbacks = [];
+  const result = await new Promise(resolve => a.context.CloudSync.runSync(resolve, () => {
+    callbacks.push(a.names('blocked_users_v2'));
+  }));
+  assert.equal(result.ok, true);
+  assert.deepEqual(trace, ['GET old', 'GET new', 'PUT new']);
+  assert.deepEqual(callbacks, ['local,new']);
+  assert.equal(old.puts, 0);
+  assert.deepEqual(next.data().blocked.map(item => item.name).sort(), ['local', 'new']);
+  assert.equal(a.store.qk_sync_state_v1.baseRev, next.data().rev);
+});
+
+test('同地址改账号时不使用旧账号的删除基准，重新合并名单和设置', async () => {
+  const server = makeServer();
+  const a = makeDevice(server, { blocked_users_v2: [user('local')], qk_feature_options: { mode: 'local' } });
+  await a.sync();
+  await a.sync();
+  const calls = [];
+  const handle = server.handle;
+  server.handle = req => {
+    calls.push(`${req.method} ${req.user}`);
+    const response = handle(req);
+    if (calls.length === 1) {
+      a.context.WebDAV.setConfig({ ...a.store.webdav_config, user: 'other' });
+      server.write({ values: { blocked_users_v2: [user('new')], qk_feature_options: { mode: 'new' } } });
+    }
+    return response;
+  };
+  assert.equal((await a.sync()).ok, true);
+  assert.deepEqual(calls, ['GET u', 'GET other', 'PUT other']);
+  assert.equal(a.names('blocked_users_v2'), 'local,new');
+  assert.equal(a.store.qk_feature_options.mode, 'new');
+  assert.equal(server.data().values.webdav_config, undefined);
+});
+
+test('保存新配置主动中止挂起请求，即使没有 onabort 也能继续，新结果不受迟到响应影响', async () => {
+  const { a, trace, switchToNew } = switchingDevice();
+  const send = a.context.GM_xmlhttpRequest;
+  let pending, aborted = 0;
+  a.context.GM_xmlhttpRequest = req => {
+    if (pending) return send(req);
+    pending = req;
+    return { abort() { aborted++; } };
+  };
+  const syncing = a.sync();
+  await new Promise(resolve => setImmediate(resolve));
+  a.context.WebDAV.setConfig({ ...a.store.webdav_config });
+  assert.equal(aborted, 0, '重复保存相同设置不中断');
+  switchToNew();
+  assert.equal(aborted, 1);
+  assert.equal((await syncing).ok, true);
+  pending.onload({ status: 200, responseText: JSON.stringify({ blocked: [user('stale')] }) });
+  assert.deepEqual(trace, ['GET new', 'PUT new']);
+  assert.equal(a.names('blocked_users_v2'), 'local,new');
+});
+
+test('旧 PUT 已送出后切换：不把旧成功当成新端成功，新端鉴权失败不写入', async () => {
+  const { a, old, next, trace } = switchingDevice();
+  // 模拟另一标签页更改配置，本页没有收到主动取消通知。
+  old.beforePut = () => { a.store.webdav_config.url = 'https://dav.example.test/next/'; };
+  const handle = next.handle;
+  next.handle = () => ({ status: 401 });
+  const result = await a.sync();
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 401);
+  assert.deepEqual(trace, ['GET old', 'PUT old', 'GET new']);
+  assert.equal(old.puts, 1);
+  assert.equal(a.store.qk_sync_state_v1.baseRev, null);
+  assert.equal(a.store.qk_sync_state_v1.dirty, true);
+  next.handle = handle;
+  assert.equal((await a.sync()).ok, true);
+  assert.deepEqual(next.data().blocked.map(item => item.name).sort(), ['local', 'new', 'old']);
+});
+
+test('无 ETag 二次读取时换地址，不将旧数据直接写入新端', async () => {
+  const { a, old, next, trace, switchToNew } = switchingDevice();
+  old.noEtag = true;
+  const handle = old.handle;
+  old.handle = req => {
+    if (trace.length === 2) switchToNew();
+    return handle(req);
+  };
+  assert.equal((await a.sync()).ok, true);
+  assert.deepEqual(trace, ['GET old', 'GET old', 'GET new', 'PUT new']);
+  assert.deepEqual(next.data().blocked.map(item => item.name).sort(), ['local', 'new', 'old']);
+});
+
+test('合并期间换地址，新目标读取失败不能提前向拉取方报告成功', async () => {
+  const { a, next, trace, switchToNew } = switchingDevice();
+  const save = a.context.GM_setValue;
+  a.context.GM_setValue = (key, value) => {
+    save(key, value);
+    if (key === 'blocked_users_v2') switchToNew();
+  };
+  next.handle = () => ({ status: 403 });
+  const results = [];
+  const final = await new Promise(resolve => a.context.CloudSync.runSync(resolve, r => results.push(r.status)));
+  assert.equal(final.status, 403);
+  assert.deepEqual(results, [403]);
+  assert.deepEqual(trace, ['GET old', 'GET new']);
+});
+
+test('合并回调中更换地址只回调一次，清空配置则不再上传', async () => {
+  for (const clear of [false, true]) {
+    const { a, trace, switchToNew } = switchingDevice();
+    let count = 0;
+    const result = await new Promise(resolve => a.context.CloudSync.runSync(resolve, () => {
+      count++;
+      if (clear) a.context.WebDAV.setConfig({ url: '', user: '', pass: '' });
+      else switchToNew();
+    }));
+    assert.equal(count, 1);
+    assert.equal(result.ok, !clear);
+    assert.deepEqual(trace, clear ? ['GET old'] : ['GET old', 'GET new', 'PUT new']);
+  }
+});
+
+test('仅更新密码也须重读，旧请求即使失败也不阻断新配置', async () => {
+  const { a, old, trace } = switchingDevice();
+  const handle = old.handle;
+  const usedNew = [];
+  old.handle = req => {
+    usedNew.push(req.password === 'replacement');
+    if (trace.length > 1) return handle(req);
+    a.store.webdav_config.pass = 'replacement';
+    return { status: 401 };
+  };
+  assert.equal((await a.sync()).ok, true);
+  assert.deepEqual(trace, ['GET old', 'GET old', 'PUT old']);
+  assert.deepEqual(usedNew, [false, true, true]);
+  assert.ok(!old.text.includes('replacement'));
+  assert.ok(!JSON.stringify(a.store.qk_sync_state_v1).includes('replacement'));
+});
+
+for (const phase of ['GET', 'PUT']) {
+  test(`另一个标签页在 ${phase} 期间切走又切回，仍须重读，不能采信旧结果`, async () => {
+    const { a, old, trace } = switchingDevice();
+    const tab = makeDevice(old);
+    tab.context.GM_getValue = a.context.GM_getValue;
+    tab.context.GM_setValue = a.context.GM_setValue;
+    const handle = old.handle;
+    let switched = false;
+    old.handle = req => {
+      const response = handle(req);
+      if (!switched && req.method === phase) {
+        switched = true;
+        const config = tab.context.WebDAV.getConfig();
+        tab.context.WebDAV.setConfig({ ...config, pass: 'temporary' });
+        tab.context.WebDAV.setConfig(config);
+        old.write({ values: { blocked_users_v2: [user('concurrent')] } });
+      }
+      return response;
+    };
+    assert.equal((await a.sync()).ok, true);
+    assert.deepEqual(trace, phase === 'GET' ? ['GET old', 'GET old', 'PUT old'] : ['GET old', 'PUT old', 'GET old', 'PUT old']);
+    assert.equal(a.names('blocked_users_v2'), 'concurrent,local');
+    assert.equal(a.store.qk_sync_state_v1.baseRev, old.data().rev);
+  });
+}
+
 test('同步进行中又触发一次拉取（如进入分享页），慢返回的旧云端数据不会把刚上传的改动改回去', async () => {
   const server = makeServer();
   const a = makeDevice(server, { blocked_users_v2: [user('x')], quark_social_token: 'old' }).at(1);

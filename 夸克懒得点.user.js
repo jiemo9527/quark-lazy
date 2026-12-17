@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.40
+// @version      1.41
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
@@ -978,21 +978,47 @@
 
   const WebDAV = {
     getConfig: () => GM_getValue(WEBDAV_CONF_KEY, { url: '', user: '', pass: '' }),
-    setConfig: (conf) => GM_setValue(WEBDAV_CONF_KEY, conf),
+    cancelRequest: null,
+    sameConfig: (a, b) => a.url === b.url && a.user === b.user && a.pass === b.pass,
+    setConfig: function (conf) {
+      const previous = this.getConfig();
+      if (this.sameConfig(previous, conf)) return;
+      // 旧版本只有地址基准。首次切换账号前标记它的归属，不把账号或密码写入同步状态。
+      if (previous.user !== conf.user) {
+        const state = CloudSync.loadState();
+        if (state.base && !state.baseAccount) {
+          state.baseAccount = syncHashText(previous.user || '');
+          CloudSync.saveState(state);
+        }
+      }
+      // 版本标记仅随本机配置保存，另一标签页切走再切回也能使旧请求失效。
+      const revision = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      GM_setValue(WEBDAV_CONF_KEY, { ...conf, revision });
+      this.cancelRequest?.();
+    },
     fileUrl: function (conf) {
       const url = String((conf && conf.url) || '');
       return url.endsWith('/') ? url + CLOUD_FILE_NAME : url + '/' + CLOUD_FILE_NAME;
     },
 
     // 读写云端文件，结果统一为 { ok, status, reason, text, etag }；etag 只保留强版本号。
-    request: function (method, options) {
-      const conf = this.getConfig();
+    request: function (conf, method, options) {
       const opts = options || {};
       return new Promise((resolve) => {
         if (!conf.url) { resolve({ ok: false, status: 0, reason: 'no-config', text: '', etag: '' }); return; }
-        let finished = false;
-        const finish = (result) => { if (!finished) { finished = true; resolve(result); } };
-        GM_xmlhttpRequest({
+        let finished = false, request;
+        const finish = (result) => {
+          if (finished) return;
+          finished = true;
+          this.cancelRequest = null;
+          resolve(result);
+        };
+        const aborted = () => finish({ ok: false, status: 0, reason: 'aborted', text: '', etag: '' });
+        this.cancelRequest = () => {
+          aborted(); // 部分脚本管理器的 abort 不回调 onabort。
+          try { request?.abort?.(); } catch (_) { /* 迟到的响应由 finished 忽略。 */ }
+        };
+        request = GM_xmlhttpRequest({
           method,
           url: this.fileUrl(conf),
           user: conf.user,
@@ -1006,6 +1032,7 @@
             const ok = response.status >= 200 && response.status < 300;
             finish({ ok, status: response.status, reason: ok ? 'ok' : 'http-error', text: String(response.responseText || ''), etag });
           },
+          onabort: aborted,
           onerror: () => finish({ ok: false, status: 0, reason: 'network-error', text: '', etag: '' }),
           ontimeout: () => finish({ ok: false, status: 0, reason: 'timeout', text: '', etag: '' })
         });
@@ -1013,8 +1040,8 @@
     },
 
     // 读取云端文件；文件不存在时 ok 为 true、cloudData 为 null。
-    fetchCloud: async function (timeoutMs) {
-      const res = await this.request('GET', { timeoutMs, headers: { 'Cache-Control': 'no-cache' } });
+    fetchCloud: async function (conf, timeoutMs) {
+      const res = await this.request(conf, 'GET', { timeoutMs, headers: { 'Cache-Control': 'no-cache' } });
       if (res.status === 404) return { ...res, ok: true, reason: 'not-found', cloudData: null };
       if (!res.ok) return { ...res, cloudData: null };
       try {
@@ -1310,7 +1337,6 @@
       return state;
     },
     saveState: function (state) { GM_setValue(SYNC_STATE_KEY, state); },
-    currentUrl: function () { return WebDAV.fileUrl(WebDAV.getConfig()); },
     // 记下本机自上次检查以来改了哪些设置（包括删除）和修改时间。第一次运行只记录现状，不算改动。
     stamp: function (state, values) {
       const current = syncTimeHashes(values);
@@ -1406,17 +1432,19 @@
       if (rpcChanged && typeof RpcHelper !== 'undefined' && RpcHelper.reloadSettings) RpcHelper.reloadSettings();
     },
     // 把云端数据合并进本机。合并后本机已经包含云端的内容，所以 base 记为云端此刻的样子。
-    mergeIntoLocal: function (cloudData) {
-      return withSyncHashCache(() => this.mergeIntoLocalNow(cloudData));
+    mergeIntoLocal: function (cloudData, conf = WebDAV.getConfig()) {
+      return withSyncHashCache(() => this.mergeIntoLocalNow(cloudData, conf));
     },
-    mergeIntoLocalNow: function (cloudData) {
+    mergeIntoLocalNow: function (cloudData, conf) {
       const state = this.loadState();
-      const url = this.currentUrl();
+      const url = WebDAV.fileUrl(conf);
       const local = collectSyncValues();
       this.stamp(state, local);
       const remote = cloudData ? this.remoteValues(cloudData) : {};
-      // 换了 WebDAV 地址或云端文件不存在时，旧的 base 不再可信，按并集合并，避免误删。
-      let base = cloudData && state.baseUrl === url ? state.base : null;
+      // 换地址、换账号或云端文件不存在时，不沿用旧基准推断删除。
+      const account = syncHashText(conf.user || '');
+      const sameTarget = state.baseUrl === url && (!state.baseAccount || state.baseAccount === account);
+      let base = cloudData && sameTarget ? state.base : null;
       // 上次上传后，云端的版本链里没有本机那次上传：说明它被其它设备的上传覆盖了（服务器不支持版本号时可能发生）。
       // 这时不能把「本机上传的内容」当作 base，否则本机刚加的条目会被当成被删除；改用上传前读到的云端作 base，
       // 本机的新增会作为本机改动重新上传，对方的改动照常合并进来。
@@ -1432,6 +1460,7 @@
       state.baseRev = null;
       state.prevBase = null;
       state.baseUrl = url;
+      state.baseAccount = account;
       state.seen = syncTimeHashes(merged.values);
       if (!cloudData || syncDiffers(merged.values, remote)) state.dirty = true;
       this.saveState(state);
@@ -1465,54 +1494,76 @@
       };
     },
     // createOnly：云端还没有文件时带 If-None-Match: *，别的设备抢先建好了就返回 412，重新合并而不是覆盖。
-    put: function (payload, etag, createOnly) {
+    put: function (conf, payload, etag, createOnly) {
       const headers = { 'Content-Type': 'application/json;charset=UTF-8' };
       if (etag) headers['If-Match'] = etag;
       if (createOnly) headers['If-None-Match'] = '*';
-      return WebDAV.request('PUT', { timeoutMs: 15000, headers, data: JSON.stringify(payload) });
+      return WebDAV.request(conf, 'PUT', { timeoutMs: 15000, headers, data: JSON.stringify(payload) });
     },
-    markUploaded: function (payload) {
+    markUploaded: function (payload, conf) {
       withSyncHashCache(() => {
         const state = this.loadState();
         // 上传前读到的云端（mergeIntoLocal 记下的 base）留作备用：本次上传若被其它设备覆盖，下次同步用它作 base。
         state.prevBase = state.base;
         state.base = syncFingerprint(payload.values);
         state.baseRev = payload.rev;
-        state.baseUrl = this.currentUrl();
+        state.baseUrl = WebDAV.fileUrl(conf);
+        state.baseAccount = syncHashText(conf.user || '');
         // 上传期间本机又有改动的话，保留待上传标记并再排一次。
         state.dirty = syncDiffers(collectSyncValues(), payload.values);
         this.saveState(state);
         if (state.dirty) this.schedule();
       });
     },
+    // 同一轮的请求和基准只使用同一份配置。切换后丢弃迟到的结果，在原队列内从 GET 重新开始。
+    syncOnce: async function (onMerged) {
+      for (let restart = 0; restart < 3; restart++) {
+        const conf = WebDAV.getConfig();
+        if (!conf.url) return { ok: false, reason: 'no-config' };
+        const changed = () => {
+          const current = WebDAV.getConfig();
+          return conf.revision !== current.revision || !WebDAV.sameConfig(conf, current);
+        };
+        const result = await this.syncTarget(conf, changed, onMerged);
+        if (result && !changed()) return result;
+      }
+      this.schedule();
+      return { ok: false, reason: 'WebDAV 配置连续变化，稍后重试' };
+    },
     // 一次完整同步：读云端（带版本号）→ 合并进本机 → 用版本号上传，别的设备抢先改过就重来，最多 3 次。
     // 云端文件不存在或内容损坏（无法解析）时按「云端为空」处理，用本机数据重建；损坏文件同样用版本号/重读核对，
     // 只覆盖刚才读到的那一份，不会盖掉其它设备同时写入的正常数据。
-    syncOnce: async function (onMerged) {
-      if (!WebDAV.getConfig().url) return { ok: false, reason: 'no-config' };
+    syncTarget: async function (conf, changed, onMerged) {
       let useConditional = true;
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const got = await WebDAV.fetchCloud(8000);
+        const got = await WebDAV.fetchCloud(conf, 8000);
+        if (changed()) return null;
         const corrupt = got.reason === 'parse-error';
         if (!got.ok && !corrupt) return { ok: false, reason: `云端拉取失败：${got.reason}，已阻止上传`, status: got.status };
         if (corrupt) console.warn('[夸克懒得点] 云端文件无法解析，将用本机数据重建');
-        const merged = this.mergeIntoLocal(got.cloudData);
+        const merged = this.mergeIntoLocal(got.cloudData, conf);
+        if (changed()) return null;
         // 本机已经包含云端最新内容，等待「拉取」的调用方（如分享页自动保存）可以继续，上传在后台完成。
         if (onMerged) onMerged({ ok: true, reason: got.reason, status: got.status });
+        if (changed()) return null;
         if (!merged.dirty) return { ok: true, reason: 'up-to-date', status: got.status };
         const etag = useConditional ? got.etag : '';
         const createOnly = useConditional && got.status === 404;
         if (!etag) {
           // 服务器不给版本号时，上传前再读一次，云端变了就重新合并。
-          const again = await WebDAV.fetchCloud(8000);
+          const again = await WebDAV.fetchCloud(conf, 8000);
+          if (changed()) return null;
           if (!again.ok) return { ok: false, reason: `云端拉取失败：${again.reason}，已阻止上传`, status: again.status };
           if (again.status !== got.status || again.text !== got.text) continue;
         }
         const payload = this.buildPayload(merged.values, merged.times, merged.revs);
-        const put = await this.put(payload, etag, createOnly);
+        if (changed()) return null;
+        const put = await this.put(conf, payload, etag, createOnly);
+        if (changed()) return null;
         if (put.status === 412) {
           // 条件不满足：云端确实变了就重新合并；没变说明服务器不支持这些条件头，改用上传前再读一次的办法。
-          const check = await WebDAV.fetchCloud(8000);
+          const check = await WebDAV.fetchCloud(conf, 8000);
+          if (changed()) return null;
           if (check.ok && check.status === got.status && check.text === got.text) useConditional = false;
           continue;
         }
@@ -1522,7 +1573,7 @@
           continue;
         }
         if (!put.ok) return { ok: false, reason: put.reason, status: put.status };
-        this.markUploaded(payload);
+        this.markUploaded(payload, conf);
         return { ok: true, status: put.status };
       }
       return { ok: false, reason: '云端一直在被其它设备修改，稍后有改动时会再试' };
