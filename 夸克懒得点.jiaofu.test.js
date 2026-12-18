@@ -9,7 +9,7 @@ const script = fs.readFileSync(path.join(__dirname, '夸克懒得点.user.js'), 
 const prefix = 'magnet:?xt=urn:btih:';
 const hash = 'abcdef0123'.repeat(4);
 
-function setup(t) {
+function setup(t, pathname = '/mv/VExO') {
   // /mv/VExO 的列表结构，仅用测试哈希；捕获导航，不启动外部客户端。
   const dom = new JSDOM(`<div id="down"><div class="down-link"><table class="bit_list"><tbody>
     <tr><td><a class="svg-tf" href="/bt/first" target="_blank"><svg><use href="#icon"></use></svg>资源</a></td>
@@ -18,7 +18,7 @@ function setup(t) {
   t.after(() => dom.window.close());
   const { document, MouseEvent, Event } = dom.window;
   const navigations = [];
-  const location = new URL('https://www.教父.com/mv/VExO');
+  const location = new URL(pathname, 'https://www.教父.com');
   location.assign = url => navigations.push(url);
   const window = { location, addEventListener() {} };
   window.top = window.self = window;
@@ -62,7 +62,15 @@ test('教父：动态新增的资源只取本行磁力，缺失或格式不对�
   assert.deepEqual(navigations, [prefix + 'B'.repeat(40)]);
 });
 
-test('教父：保留组合键、中键、其他操作和非影片页的原始链接', t => {
+test('教父：直接打开剧集页或切换到其他分类时按磁力表格识别资源', t => {
+  const { document, location, click, navigations } = setup(t, '/tv/946Z');
+  assert.equal(click(document.querySelector('td a')), true);
+  location.pathname = '/other/example';
+  assert.equal(click(document.querySelector('use')), true);
+  assert.deepEqual(navigations, [prefix + hash.toUpperCase(), prefix + hash.toUpperCase()]);
+});
+
+test('教父：保留组合键、中键、其他操作和磁力列表外的原始链接', t => {
   const { document, location, click, navigations } = setup(t);
   const title = document.querySelector('td a');
   for (const options of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
@@ -70,8 +78,8 @@ test('教父：保留组合键、中键、其他操作和非影片页的原始�
   }
   for (const link of document.querySelectorAll('td:nth-child(2) a')) assert.equal(click(link), false);
   location.pathname = '/bt/first';
-  assert.equal(click(title), false);
-  location.pathname = '/mv/VExO';
+  const outside = document.querySelector('#down').appendChild(title.cloneNode(true));
+  assert.equal(click(outside), false);
   document.body.append(document.querySelector('table'));
   assert.equal(click(title), false);
   assert.deepEqual(navigations, []);

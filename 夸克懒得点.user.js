@@ -1,7 +1,7 @@
 ﻿// ==UserScript==
 // @name         夸克懒得点
 // @namespace    https://greasyfork.org/users/158417
-// @version      1.41
+// @version      1.42
 // @downloadURL  https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.user.js
 // @updateURL    https://update.greasyfork.org/scripts/483069/%E5%A4%B8%E5%85%8B%E6%87%92%E5%BE%97%E7%82%B9.meta.js
 // @homepageURL  https://github.com/jiemo9527/quark-lazy
@@ -7610,7 +7610,7 @@
   if (SITE_HOST === 'www.xn--wcv59z.com') {
     if (window.top === window && location.protocol === 'https:') {
       document.addEventListener('click', (event) => {
-        if (!location.pathname.startsWith('/mv/') || event.defaultPrevented || event.button !== 0 ||
+        if (event.defaultPrevented || event.button !== 0 ||
             event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         const title = event.target.closest?.('#down table.bit_list td:first-child a[href^="/bt/"]');
         if (!title) return;
